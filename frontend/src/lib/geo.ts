@@ -1,3 +1,5 @@
+import { locale, t } from '../i18n';
+
 // ISO 3166-1: alpha-3 (коди платформи) ↔ числовий код (контури world-atlas). Лише 25 країн платформи (D-02).
 export const ISO3_TO_NUM: Record<string, string> = {
   ARG: '032',
@@ -33,10 +35,10 @@ export const NUM_TO_ISO3: Record<string, string> = Object.fromEntries(
 
 // Число з одиницею й масштабом показника; null — «н/д» (UC-05 EX1: без інтерполяції)
 export function fmtValue(value: number | null | undefined, unit?: string, scale?: string): string {
-  if (value === null || value === undefined) return 'н/д';
+  if (value === null || value === undefined) return t('н/д');
   const abs = Math.abs(value);
   const digits = abs >= 1000 ? 0 : abs >= 100 ? 1 : 2;
-  const num = value.toLocaleString('uk-UA', { maximumFractionDigits: digits, minimumFractionDigits: 0 });
-  const sc = scale && !['одиниці', 'частка', 'р/р', 'річних'].includes(scale) ? ` ${scale}` : '';
-  return `${num}${sc}${unit ? ` ${unit}` : ''}`;
+  const num = value.toLocaleString(locale(), { maximumFractionDigits: digits, minimumFractionDigits: 0 });
+  const sc = scale && !['одиниці', 'частка', 'р/р', 'річних'].includes(scale) ? ` ${t(scale)}` : '';
+  return `${num}${sc}${unit ? ` ${t(unit)}` : ''}`;
 }

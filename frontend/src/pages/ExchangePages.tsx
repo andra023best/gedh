@@ -2,8 +2,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { byName, fmtDay as d, localized, nm, t, ttl } from '../i18n';
 import { useAuth } from '../lib/authContext';
-import { GRANT_STATUS_UK, REQUEST_STATUS_UK } from '../lib/datasetStatus';
+import { GRANT_STATUS_UK, REQUEST_STATUS_UK, statusClass } from '../lib/datasetStatus';
 import { blobFetch } from '../lib/download';
 import { errorText } from '../lib/messages';
 import { api, ApiError, post } from '../lib/session';
@@ -60,11 +61,10 @@ type Grant = {
   grantee: string | null;
   is_synthetic: boolean | null;
 };
-type Named = { code: string; name_ua: string };
-type Candidate = { id: string; title_ua: string; current_version_no: number | null; updated_at: string | null; kind: string };
+type Named = { code: string; name_ua: string; name_en?: string; is_active?: boolean };
+type Candidate = { id: string; title_ua: string; title_en?: string; current_version_no: number | null; updated_at: string | null; kind: string };
 type DatasetCard = { versions: { id: string; version_no: number; status: string; published_at: string | null }[] };
 
-const d = (s: string | null) => (s ? new Date(s).toLocaleDateString('uk-UA') : '—');
 const STEPS: [string, string[]][] = [
   ['Подано', ['SUBMITTED', 'NEEDS_CLARIFICATION']],
   ['Адміністратор', ['PROVIDER_REVIEW']],
@@ -75,19 +75,28 @@ const STEPS: [string, string[]][] = [
 
 function Timeline({ status }: { status: string }) {
   // шкала статусів (S-23): видно, на якому кроці заявка й хто зараз має діяти
-  const reached = STEPS.findIndex(([, st]) => st.includes(status));
+  const reached = STEPS.findLastIndex(([, st]) => st.includes(status));
   const failed = ['REJECTED', 'CANCELLED'].includes(status);
   return (
-    <p className="timeline">
-      {STEPS.map(([name], i) => (
-        <span key={name} className={!failed && i <= reached ? 'step done' : 'step'}>
-          {name}
-        </span>
-      ))}
-      <strong> — {REQUEST_STATUS_UK[status] ?? status}</strong>
-    </p>
+    <>
+      <ol className="timeline">
+        {STEPS.map(([name], i) => (
+          <li key={name} className={!failed && i <= reached ? 'done' : undefined}>
+            {t(name)}
+          </li>
+        ))}
+      </ol>
+      <p className={statusClass(status)}>{REQUEST_STATUS_UK[status] ?? status}</p>
+    </>
   );
 }
+
+const DECISION_UK = localized<Record<string, string>>({
+  APPROVED: 'погоджено',
+  APPROVED_NARROWED: 'погоджено звужений обсяг',
+  REJECTED: 'відхилено',
+  NEEDS_CLARIFICATION: 'запит уточнення',
+});
 
 function NewRequestForm({ onCreated }: { onCreated: (r: Req) => void }) {
   const [params] = useSearchParams();
@@ -124,14 +133,14 @@ function NewRequestForm({ onCreated }: { onCreated: (r: Req) => void }) {
       onCreated(r);
     } catch (err) {
       const codes: Record<string, string> = {
-        NO_PROVIDER_FOR_COUNTRY: 'Для цієї країни на платформі немає постачальника — закриті дані недоступні.',
-        DUPLICATE_ACTIVE_REQUEST: 'Ваша організація вже має активну заявку на цю країну й категорію.',
+        NO_PROVIDER_FOR_COUNTRY: t('Для цієї країни на платформі немає постачальника — закриті дані недоступні.'),
+        DUPLICATE_ACTIVE_REQUEST: t('Ваша організація вже має активну заявку на цей набір (або на цю країну й категорію, якщо набору ще немає).'),
         DELETION_CONFIRMATION_REQUIRED:
-          'Спершу підтвердьте видалення даних за завершеним дозволом (сторінка «Дозволи», DG-12).',
-        ORGANIZATION_NOT_VERIFIED: 'Подавати заявки може лише представник верифікованої організації.',
-        INVALID_PERIOD: 'Початок періоду має бути не пізніше за кінець.',
-        DATASET_REQUIRED: 'Для цієї країни й категорії є кілька наборів — оберіть потрібний.',
-        DATASET_MISMATCH: 'Обраний набір не відповідає країні й категорії.',
+          t('Спершу підтвердьте видалення даних за завершеним дозволом (сторінка «Дозволи», DG-12).'),
+        ORGANIZATION_NOT_VERIFIED: t('Подавати заявки може лише представник верифікованої організації.'),
+        INVALID_PERIOD: t('Початок періоду має бути не пізніше за кінець.'),
+        DATASET_REQUIRED: t('Для цієї країни й категорії є кілька наборів — оберіть потрібний.'),
+        DATASET_MISMATCH: t('Обраний набір не відповідає країні й категорії.'),
       };
       setError(err instanceof ApiError && codes[err.code] ? codes[err.code] : errorText(err));
     }
@@ -139,90 +148,70 @@ function NewRequestForm({ onCreated }: { onCreated: (r: Req) => void }) {
 
   return (
     <form className="form card" onSubmit={submit}>
-      <h2>Нова заявка на закриті дані</h2>
-      <label>
-        Країна
-        <select
+      <h2>{t('Нова заявка на закриті дані')}</h2>
+      <div className="form-grid">
+      <label>{t('Країна')}<select
           name="country_code"
           required
           defaultValue={params.get('country') ?? ''}
           onChange={(e) => setCombo({ ...combo, country: e.target.value })}
         >
-          <option value="" disabled>
-            — оберіть —
-          </option>
+          <option value="" disabled>{t('— оберіть —')}</option>
           {countries.data
-            ?.filter((c) => (c as { is_active?: boolean }).is_active !== false) // S-41: лише активні
-            .sort((a, b) => a.name_ua.localeCompare(b.name_ua, 'uk'))
+            ?.filter((c) => c.is_active !== false) // S-41: лише активні
+            .sort(byName)
             .map((c) => (
               <option key={c.code} value={c.code}>
-                {c.name_ua}
+                {nm(c)}
               </option>
             ))}
         </select>
       </label>
-      <label>
-        Категорія даних
-        <select
+      <label>{t('Категорія даних')}<select
           name="category_code"
           required
           defaultValue={params.get('category') ?? ''}
           onChange={(e) => setCombo({ ...combo, category: e.target.value })}
         >
-          <option value="" disabled>
-            — оберіть —
-          </option>
+          <option value="" disabled>{t('— оберіть —')}</option>
           {categories.data?.map((c) => (
               <option key={c.code} value={c.code}>
-                {c.name_ua}
+                {nm(c)}
               </option>
             ))}
         </select>
       </label>
       {candidates.data && candidates.data.length > 0 && (
-        <label>
-          Набір даних
-          <select name="dataset_id" required key={combo.country + combo.category}>
+        <label>{t('Набір даних')}<select name="dataset_id" required key={combo.country + combo.category}>
             {candidates.data.length > 1 && (
-              <option value="">— оберіть —</option>
+              <option value="">{t('— оберіть —')}</option>
             )}
             {candidates.data.map((x) => (
               <option key={x.id} value={x.id}>
-                {x.title_ua} · версія {x.current_version_no}
+                {ttl(x)} · {t('версія {n}', { n: x.current_version_no })}
               </option>
             ))}
           </select>
         </label>
       )}
       {candidates.data && candidates.data.length === 0 && (
-        <p className="hint">Набору для цієї країни й категорії ще немає — заявку буде прийнято як запит на дані (UC-08 AC1).</p>
+        <p className="hint">{t('Набору для цієї країни й категорії ще немає — заявку буде прийнято як запит на дані (UC-08 AC1).')}</p>
       )}
-      <label>
-        Період даних: з
-        <input name="start" type="date" required />
+      <label>{t('Період даних: з')}<input name="start" type="date" required />
       </label>
-      <label>
-        по
-        <input name="end" type="date" required />
+      <label>{t('по')}<input name="end" type="date" required />
       </label>
-      <label>
-        Мета використання
-        <textarea name="purpose" required minLength={10} maxLength={2000} rows={2} />
+      <label className="wide">{t('Мета використання')}<textarea name="purpose" required minLength={10} maxLength={2000} rows={2} />
       </label>
-      <label>
-        Місце й спосіб використання
-        <input name="usage_place" required minLength={2} maxLength={300} />
+      <label>{t('Місце й спосіб використання')}<input name="usage_place" required minLength={2} maxLength={300} />
       </label>
-      <label>
-        Бажаний строк доступу, днів (до 180)
-        <input name="term" type="number" min={1} max={180} defaultValue={90} required />
+      <label>{t('Бажаний строк доступу, днів (до 180)')}<input name="term" type="number" min={1} max={180} defaultValue={90} required />
       </label>
-      <label>
-        Відповідальна особа
-        <input name="responsible_person" required minLength={2} maxLength={200} />
+      <label>{t('Відповідальна особа')}<input name="responsible_person" required minLength={2} maxLength={200} />
       </label>
-      {error && <p className="error">{error}</p>}
-      <button type="submit">Подати заявку</button>
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+      <button type="submit">{t('Подати заявку')}</button>
     </form>
   );
 }
@@ -264,47 +253,47 @@ function RequestDetail({ req, onChanged }: { req: Req; onChanged: (r: Req) => vo
 
   return (
     <div className="card">
-      <h2>Заявка {req.number}</h2>
+      <h2>{t('Заявка {n}', { n: req.number })}</h2>
       <Timeline status={req.status} />
       <dl className="kv">
-        <dt>Організація</dt>
+        <dt>{t('Організація')}</dt>
         <dd>
-          {req.organization?.name} · заявник {req.requester}
+          {req.organization?.name} · {t('заявник {name}', { name: req.requester })}
         </dd>
-        <dt>Обсяг</dt>
+        <dt>{t('Обсяг')}</dt>
         <dd>
-          {req.country_code} × {req.category_code}, період {d(req.period.start)} — {d(req.period.end)}, строк{' '}
-          {req.requested_term_days} дн.
+          {req.country_code} × {req.category_code}, {t('період')} {d(req.period.start)} — {d(req.period.end)},{' '}
+          {t('строк {n} дн.', { n: req.requested_term_days })}
         </dd>
-        <dt>Мета</dt>
+        <dt>{t('Мета')}</dt>
         <dd>{req.purpose}</dd>
-        <dt>Місце використання</dt>
+        <dt>{t('Місце використання')}</dt>
         <dd>{req.usage_place}</dd>
-        <dt>Відповідальна особа</dt>
+        <dt>{t('Відповідальна особа')}</dt>
         <dd>{req.responsible_person}</dd>
-        <dt>Набір</dt>
-        <dd>{req.target_dataset_title ?? 'ще немає на платформі'}</dd>
+        <dt>{t('Набір')}</dt>
+        <dd>{req.target_dataset_title ?? t('ще немає на платформі')}</dd>
         {req.clarification_note && (
           <>
-            <dt>Уточнення</dt>
+            <dt>{t('Уточнення')}</dt>
             <dd>
-              Питання: {req.clarification_note}
+              {t('Питання:')} {req.clarification_note}
               <br />
-              Відповідь: {req.clarification_answer ?? 'ще немає'}
+              {t('Відповідь:')} {req.clarification_answer ?? t('ще немає')}
             </dd>
           </>
         )}
       </dl>
       {req.decisions.length > 0 && (
         <>
-          <h3>Рішення</h3>
+          <h3>{t('Рішення')}</h3>
           <ul>
             {req.decisions.map((x) => (
               <li key={x.stage}>
-                {x.stage === 'ADMIN' ? 'Адміністратор' : 'Постачальник'}: {x.decision}
-                {x.approved_period && ` · період ${d(x.approved_period.start)} — ${d(x.approved_period.end)}`}
-                {x.approved_term_days && ` · строк ${x.approved_term_days} дн.`}
-                {x.approved_version_no && ` · версія ${x.approved_version_no} (зафіксовано)`}
+                {x.stage === 'ADMIN' ? t('Адміністратор') : t('Постачальник')}: {DECISION_UK[x.decision] ?? x.decision}
+                {x.approved_period && ` · ${t('період')} ${d(x.approved_period.start)} — ${d(x.approved_period.end)}`}
+                {x.approved_term_days && ` · ${t('строк {n} дн.', { n: x.approved_term_days })}`}
+                {x.approved_version_no && ` · ${t('версія {n} (зафіксовано)', { n: x.approved_version_no })}`}
                 {x.reason && ` · ${x.reason}`} ({x.decided_by}, {d(x.decided_at)})
               </li>
             ))}
@@ -314,49 +303,43 @@ function RequestDetail({ req, onChanged }: { req: Req; onChanged: (r: Req) => vo
 
       {role === 'ADMIN' && req.status === 'SUBMITTED' && (
         <div>
-          <h3>Перше погодження: хто й навіщо</h3>
-          <button onClick={() => act.mutate({ path: 'admin-decision', body: { decision: 'APPROVED' } })}>Погодити</button>
+          <h3>{t('Перше погодження: хто й навіщо')}</h3>
+          <button onClick={() => act.mutate({ path: 'admin-decision', body: { decision: 'APPROVED' } })}>{t('Погодити')}</button>
           <p>
-            <textarea rows={2} placeholder="Причина відхилення або питання до заявника (≥ 5 символів)" value={text} onChange={(e) => setText(e.target.value)} />
+            <textarea rows={2} placeholder={t('Причина відхилення або питання до заявника (≥ 5 символів)')} value={text} onChange={(e) => setText(e.target.value)} />
           </p>
-          <button className="danger" disabled={needReason} onClick={() => act.mutate({ path: 'admin-decision', body: { decision: 'REJECTED', reason: text } })}>
-            Відхилити
-          </button>{' '}
-          <button disabled={needReason} onClick={() => act.mutate({ path: 'admin-decision', body: { decision: 'NEEDS_CLARIFICATION', reason: text } })}>
-            Запитати уточнення
-          </button>
+          <button className="danger" disabled={needReason} onClick={() => act.mutate({ path: 'admin-decision', body: { decision: 'REJECTED', reason: text } })}>{t('Відхилити')}</button>{' '}
+          <button disabled={needReason} onClick={() => act.mutate({ path: 'admin-decision', body: { decision: 'NEEDS_CLARIFICATION', reason: text } })}>{t('Запитати уточнення')}</button>
         </div>
       )}
 
       {role === 'DATA_PROVIDER' && req.status === 'PROVIDER_REVIEW' && (
         <div>
-          <h3>Друге погодження: що й скільки</h3>
+          <h3>{t('Друге погодження: що й скільки')}</h3>
           {card.data && card.data.versions.length > 0 && (
             <p>
               <label>
-                Версія даних для дозволу{' '}
+                {t('Версія даних для дозволу')}{' '}
                 <select value={versionNo} onChange={(e) => setVersionNo(e.target.value)}>
-                  <option value="">найновіша опублікована (оновлюється з новими версіями)</option>
+                  <option value="">{t('найновіша опублікована (оновлюється з новими версіями)')}</option>
                   {card.data.versions.map((v) => (
                     <option key={v.id} value={v.version_no}>
-                      версія {v.version_no} від {d(v.published_at)} — зафіксувати{v.status === 'PUBLISHED' ? ' (чинна)' : ''}
+                      {t('версія {n} від {date} — зафіксувати', { n: v.version_no, date: d(v.published_at) })}
+                      {v.status === 'PUBLISHED' ? ` (${t('чинна')})` : ''}
                     </option>
                   ))}
                 </select>
               </label>
-              <span className="hint"> Старіша версія — дані із запізненням (наприклад, щоб не розкривати найсвіжіші значення).</span>
+              <span className="hint">{t('Старіша версія — дані із запізненням (наприклад, щоб не розкривати найсвіжіші значення).')}</span>
             </p>
           )}
-          <button onClick={() => act.mutate({ path: 'provider-decision', body: { decision: 'APPROVED', ...pin } })}>Погодити</button>
-          <p>Або звузити обсяг (у межах запитаного):</p>
-          <label>
-            з <input type="date" value={narrow.start} onChange={(e) => setNarrow({ ...narrow, start: e.target.value })} />
+          <button onClick={() => act.mutate({ path: 'provider-decision', body: { decision: 'APPROVED', ...pin } })}>{t('Погодити')}</button>
+          <p>{t('Або звузити обсяг (у межах запитаного):')}</p>
+          <label>{t('з')}<input type="date" value={narrow.start} onChange={(e) => setNarrow({ ...narrow, start: e.target.value })} />
           </label>{' '}
-          <label>
-            по <input type="date" value={narrow.end} onChange={(e) => setNarrow({ ...narrow, end: e.target.value })} />
+          <label>{t('по')}<input type="date" value={narrow.end} onChange={(e) => setNarrow({ ...narrow, end: e.target.value })} />
           </label>{' '}
-          <label>
-            строк, днів <input type="number" min={1} max={req.requested_term_days} value={narrow.term} onChange={(e) => setNarrow({ ...narrow, term: Number(e.target.value) })} />
+          <label>{t('строк, днів')}<input type="number" min={1} max={req.requested_term_days} value={narrow.term} onChange={(e) => setNarrow({ ...narrow, term: Number(e.target.value) })} />
           </label>{' '}
           <button
             onClick={() =>
@@ -365,57 +348,47 @@ function RequestDetail({ req, onChanged }: { req: Req; onChanged: (r: Req) => vo
                 body: { decision: 'APPROVED_NARROWED', approved_period: { start: narrow.start, end: narrow.end }, approved_term_days: narrow.term, ...pin },
               })
             }
-          >
-            Погодити звужений обсяг
-          </button>
+          >{t('Погодити звужений обсяг')}</button>
           <p>
-            <textarea rows={2} placeholder="Причина відхилення (≥ 5 символів)" value={text} onChange={(e) => setText(e.target.value)} />
+            <textarea rows={2} placeholder={t('Причина відхилення (≥ 5 символів)')} value={text} onChange={(e) => setText(e.target.value)} />
           </p>
-          <button className="danger" disabled={needReason} onClick={() => act.mutate({ path: 'provider-decision', body: { decision: 'REJECTED', reason: text } })}>
-            Відхилити
-          </button>
+          <button className="danger" disabled={needReason} onClick={() => act.mutate({ path: 'provider-decision', body: { decision: 'REJECTED', reason: text } })}>{t('Відхилити')}</button>
         </div>
       )}
 
       {role === 'ORG_REPRESENTATIVE' && req.status === 'NEEDS_CLARIFICATION' && (
         <div>
-          <h3>Відповідь на уточнення</h3>
+          <h3>{t('Відповідь на уточнення')}</h3>
           <textarea rows={2} value={text} onChange={(e) => setText(e.target.value)} />
           <p>
-            <button disabled={needReason} onClick={() => act.mutate({ path: 'clarification', body: { answer: text } })}>
-              Надіслати
-            </button>
+            <button disabled={needReason} onClick={() => act.mutate({ path: 'clarification', body: { answer: text } })}>{t('Надіслати')}</button>
           </p>
         </div>
       )}
 
       {req.agreement_id && agreement.data && (
         <div>
-          <h3>Угода про обмін даними</h3>
+          <h3>{t('Угода про обмін даними')}</h3>
           <pre className="consent-text">{agreement.data.text}</pre>
           <p className="hint">
-            SHA-256 тексту: <code>{agreement.data.text_hash.slice(0, 16)}…</code>
-            {!agreement.data.accepted_at && ` · пропозиція чинна до ${d(agreement.data.offer_expires_at)}`}
-            {agreement.data.accepted_at && ` · прийнято ${d(agreement.data.accepted_at)}`}
+            {t('SHA-256 тексту:')} <code>{agreement.data.text_hash.slice(0, 16)}…</code>
+            {!agreement.data.accepted_at && ` · ${t('пропозиція чинна до {date}', { date: d(agreement.data.offer_expires_at) })}`}
+            {agreement.data.accepted_at && ` · ${t('прийнято {date}', { date: d(agreement.data.accepted_at) })}`}
           </p>
           {role === 'ORG_REPRESENTATIVE' && req.status === 'AWAITING_AGREEMENT' && (
             <>
-              <button onClick={() => accept.mutate()}>Приймаю умови угоди</button>{' '}
-              <button className="danger" onClick={() => act.mutate({ path: 'agreement/decline' })}>
-                Відмовитися
-              </button>
+              <button onClick={() => accept.mutate()}>{t('Приймаю умови угоди')}</button>{' '}
+              <button className="danger" onClick={() => act.mutate({ path: 'agreement/decline' })}>{t('Відмовитися')}</button>
             </>
           )}
         </div>
       )}
       {role === 'ORG_REPRESENTATIVE' && ['SUBMITTED', 'NEEDS_CLARIFICATION', 'PROVIDER_REVIEW', 'AWAITING_DATA'].includes(req.status) && (
         <p>
-          <button className="danger" onClick={() => act.mutate({ path: 'cancel' })}>
-            Скасувати заявку
-          </button>
+          <button className="danger" onClick={() => act.mutate({ path: 'cancel' })}>{t('Скасувати заявку')}</button>
         </p>
       )}
-      {req.grant_id && <p className="ok">Дозвіл видано — дані на сторінці «Дозволи».</p>}
+      {req.grant_id && <p className="ok">{t('Дозвіл видано — дані на сторінці «Дозволи».')}</p>}
       {error && <p className="error">{error}</p>}
     </div>
   );
@@ -436,26 +409,27 @@ export function RequestsPage() {
     setSelected(r);
     void qc.invalidateQueries({ queryKey: ['requests'] });
   };
-  const title = { ADMIN: 'Заявки на закриті дані — перше погодження', DATA_PROVIDER: 'Заявки на дані вашої країни' }[
-    user?.role as string
-  ];
+  const title = {
+    ADMIN: t('Заявки на закриті дані — перше погодження'),
+    DATA_PROVIDER: t('Заявки на дані вашої країни'),
+  }[user?.role as string];
 
   return (
     <section>
-      <h1>{title ?? 'Заявки вашої організації'}</h1>
+      <h1>{title ?? t('Заявки вашої організації')}</h1>
       {user?.role === 'ORG_REPRESENTATIVE' && <NewRequestForm onCreated={refresh} />}
-      {list.isLoading && <p>Завантаження…</p>}
+      {list.isLoading && <p>{t('Завантаження…')}</p>}
       {list.error && <p className="error">{errorText(list.error)}</p>}
-      {list.data?.items.length === 0 && <p>Заявок поки немає.</p>}
+      {list.data?.items.length === 0 && <p>{t('Заявок поки немає.')}</p>}
       {list.data && list.data.items.length > 0 && (
         <table>
           <thead>
             <tr>
-              <th>Номер</th>
-              <th>Подано</th>
-              <th>Організація</th>
-              <th>Обсяг</th>
-              <th>Статус</th>
+              <th>{t('Номер')}</th>
+              <th>{t('Подано')}</th>
+              <th>{t('Організація')}</th>
+              <th>{t('Обсяг')}</th>
+              <th>{t('Статус')}</th>
               <th></th>
             </tr>
           </thead>
@@ -468,9 +442,11 @@ export function RequestsPage() {
                 <td>
                   {r.country_code} × {r.category_code}
                 </td>
-                <td>{REQUEST_STATUS_UK[r.status] ?? r.status}</td>
                 <td>
-                  <button onClick={() => setSelected(r)}>Відкрити</button>
+                  <span className={statusClass(r.status)}>{REQUEST_STATUS_UK[r.status] ?? r.status}</span>
+                </td>
+                <td>
+                  <button onClick={() => setSelected(r)}>{t('Відкрити')}</button>
                 </td>
               </tr>
             ))}
@@ -499,12 +475,12 @@ function GrantData({ grant }: { grant: Grant }) {
   async function download(format: 'csv' | 'json') {
     try {
       const h = await blobFetch(`/datasets/${grant.dataset_id}/export?format=${format}`);
-      setMsg(`Файл завантажено. SHA-256: ${h.get('x-content-sha256')?.slice(0, 16)}… — записано в журнал аудиту.`);
+      setMsg(t('Файл завантажено. SHA-256: {hash}… — записано в журнал аудиту.', { hash: h.get('x-content-sha256')?.slice(0, 16) }));
     } catch (err) {
       setMsg(errorText(err));
     }
   }
-  if (obs.isLoading) return <p>Завантаження…</p>;
+  if (obs.isLoading) return <p>{t('Завантаження…')}</p>;
   if (obs.error) return <p className="error">{errorText(obs.error)}</p>;
   const o = obs.data!;
   const periods = [...new Set(o.items.map((i) => i.period.start))].sort();
@@ -514,20 +490,17 @@ function GrantData({ grant }: { grant: Grant }) {
     <div className="card">
       {o.synthetic_notice && <p className="synthetic">⚠ {o.synthetic_notice}</p>}
       <p className="hint">
-        Версія {o.version_no} · видано в межах дозволу {d(o.covered_period?.start ?? null)} — {d(o.covered_period?.end ?? null)}
-        {o.coverage === 'PARTIAL' && ' (частина набору поза дозволом не показується)'}
+        {t('Версія {n} · видано в межах дозволу', { n: o.version_no })} {d(o.covered_period?.start)} — {d(o.covered_period?.end)}
+        {o.coverage === 'PARTIAL' && ` (${t('частина набору поза дозволом не показується')})`}
       </p>
       {o.items.length === 0 && (
-        <p className="warn">
-          У межах дозволу значень немає: дані набору стосуються інших періодів. Зверніться до постачальника або подайте
-          нову заявку з іншим періодом.
-        </p>
+        <p className="warn">{t('У межах дозволу значень немає: дані набору стосуються інших періодів. Зверніться до постачальника або подайте нову заявку з іншим періодом.')}</p>
       )}
       <div className="scroll">
         <table className="data">
           <thead>
             <tr>
-              <th>Показник · розріз</th>
+              <th>{t('Показник · розріз')}</th>
               {periods.map((p) => (
                 <th key={p}>{p.slice(0, 7)}</th>
               ))}
@@ -541,7 +514,7 @@ function GrantData({ grant }: { grant: Grant }) {
                   const v = cell.get(`${r}|${p}`);
                   return (
                     <td key={p} className="num" title={v?.note ?? undefined}>
-                      {v?.value ?? <span className="na">н/д</span>}
+                      {v?.value ?? <span className="na">{t('н/д')}</span>}
                     </td>
                   );
                 })}
@@ -551,8 +524,8 @@ function GrantData({ grant }: { grant: Grant }) {
         </table>
       </div>
       <p>
-        <button onClick={() => void download('csv')}>Вивантажити CSV</button>{' '}
-        <button onClick={() => void download('json')}>Вивантажити JSON</button>
+        <button onClick={() => void download('csv')}>{t('Вивантажити CSV')}</button>{' '}
+        <button onClick={() => void download('json')}>{t('Вивантажити JSON')}</button>
       </p>
       {msg && <p className="hint">{msg}</p>}
     </div>
@@ -572,7 +545,7 @@ export function GrantsPage() {
   const [suspendError, setSuspendError] = useState<string | null>(null);
   // UC-19 AC1, FR-38: призупинення лише з причиною (EX1)
   async function suspend(id: string) {
-    const reason = window.prompt('Причина призупинення дозволу (щонайменше 10 символів):')?.trim();
+    const reason = window.prompt(t('Причина призупинення дозволу (щонайменше 10 символів):'))?.trim();
     if (!reason) return;
     setSuspendError(null);
     try {
@@ -585,19 +558,19 @@ export function GrantsPage() {
 
   return (
     <section>
-      <h1>{mine ? 'Мої дозволи' : 'Дозволи на закриті дані'}</h1>
+      <h1>{mine ? t('Мої дозволи') : t('Дозволи на закриті дані')}</h1>
       {suspendError && <p className="error">{suspendError}</p>}
-      {grants.data?.length === 0 && <p>Дозволів поки немає.</p>}
+      {grants.data?.length === 0 && <p>{t('Дозволів поки немає.')}</p>}
       {grants.data && grants.data.length > 0 && (
         <table>
           <thead>
             <tr>
-              <th>Заявка</th>
-              <th>Набір</th>
-              <th>Період даних</th>
-              <th>Діє</th>
-              <th>Статус</th>
-              {!mine && <th>Отримувач</th>}
+              <th>{t('Заявка')}</th>
+              <th>{t('Набір')}</th>
+              <th>{t('Період даних')}</th>
+              <th>{t('Діє')}</th>
+              <th>{t('Статус')}</th>
+              {!mine && <th>{t('Отримувач')}</th>}
               <th></th>
             </tr>
           </thead>
@@ -607,7 +580,7 @@ export function GrantsPage() {
                 <td>{g.request_number}</td>
                 <td>
                   {g.dataset_title}
-                  {g.is_synthetic && <div className="synthetic">СИНТЕТИЧНІ ДАНІ</div>}
+                  {g.is_synthetic && <div className="synthetic">{t('СИНТЕТИЧНІ ДАНІ')}</div>}
                 </td>
                 <td>
                   {d(g.period.start)} — {d(g.period.end)}
@@ -616,21 +589,21 @@ export function GrantsPage() {
                   {d(g.valid_from)} — {d(g.valid_to)}
                 </td>
                 <td>
-                  {GRANT_STATUS_UK[g.status] ?? g.status}
-                  {g.suspension_reason && <div className="hint">Причина: {g.suspension_reason}</div>}
-                  {g.version_no && <div className="hint">версія {g.version_no} (зафіксована постачальником)</div>}
+                  <span className={statusClass(g.status)}>{GRANT_STATUS_UK[g.status] ?? g.status}</span>
+                  {g.suspension_reason && <div className="hint">{t('Причина: {text}', { text: g.suspension_reason })}</div>}
+                  {g.version_no && <div className="hint">{t('версія {n} (зафіксована постачальником)', { n: g.version_no })}</div>}
                 </td>
                 {!mine && <td>{g.grantee}</td>}
                 <td>
-                  {mine && g.status === 'ACTIVE' && <button onClick={() => setOpen(open === g.id ? null : g.id)}>Дані</button>}
+                  {mine && g.status === 'ACTIVE' && <button onClick={() => setOpen(open === g.id ? null : g.id)}>{t('Дані')}</button>}
                   {user?.role === 'DG_OFFICER' && g.status === 'ACTIVE' && (
-                    <button onClick={() => suspend(g.id)}>Призупинити</button>
+                    <button onClick={() => suspend(g.id)}>{t('Призупинити')}</button>
                   )}{' '}
-                  {!mine && <Link to={`/datasets/${g.dataset_id}/lineage`}>Походження</Link>}
+                  {!mine && <Link to={`/datasets/${g.dataset_id}/lineage`}>{t('Походження')}</Link>}
                   {mine && g.status !== 'ACTIVE' && !g.deletion_confirmed_at && (
-                    <button onClick={() => confirm.mutate(g.id)}>Підтвердити видалення даних</button>
+                    <button onClick={() => confirm.mutate(g.id)}>{t('Підтвердити видалення даних')}</button>
                   )}
-                  {g.deletion_confirmed_at && <span className="hint">видалення підтверджено {d(g.deletion_confirmed_at)}</span>}
+                  {g.deletion_confirmed_at && <span className="hint">{t('видалення підтверджено {date}', { date: d(g.deletion_confirmed_at) })}</span>}
                 </td>
               </tr>
             ))}
@@ -638,10 +611,7 @@ export function GrantsPage() {
         </table>
       )}
       {mine && grants.data?.some((g) => g.status !== 'ACTIVE' && !g.deletion_confirmed_at) && (
-        <p className="warn">
-          За угодою після завершення строку дозволу дані треба видалити й підтвердити це тут. До підтвердження нові заявки
-          організації не приймаються (DG-12).
-        </p>
+        <p className="warn">{t('За угодою після завершення строку дозволу дані треба видалити й підтвердити це тут. До підтвердження нові заявки організації не приймаються (DG-12).')}</p>
       )}
       {open && grants.data && <GrantData grant={grants.data.find((g) => g.id === open)!} />}
     </section>

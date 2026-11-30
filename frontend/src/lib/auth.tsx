@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
+import { t } from '../i18n';
 import { AuthContext, useAuth, type AuthState } from './authContext';
 import { getUser, refresh, subscribe, type Role } from './session';
 
@@ -22,8 +23,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 export function RequireAuth({ roles, children }: { roles?: Role[]; children: ReactNode }) {
   const { user, ready } = useAuth();
   const location = useLocation();
-  if (!ready) return <p>Завантаження…</p>;
+  if (!ready) return <p>{t('Завантаження…')}</p>;
   if (!user) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
-  if (roles && !roles.includes(user.role)) return <p className="error">Ваша роль не дає доступу до цієї сторінки.</p>;
+  if (roles && !roles.includes(user.role)) return <p className="error">{t('Ваша роль не дає доступу до цієї сторінки.')}</p>;
   return <>{children}</>;
 }

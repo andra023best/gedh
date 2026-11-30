@@ -28,5 +28,31 @@ TEXTS = {
 }
 
 
+# Довідковий переклад тієї самої версії для англійського інтерфейсу (S-46); чинний — український текст.
+TEXTS_EN = {
+    "1.0": """Consent to personal data processing — GEDH (educational project, demo version)
+
+1. Who processes it. The GEDH educational project team (group OI-34). Contact: the form on the
+   website.
+2. What data. Full name, e-mail, country, organisation, position, purpose of use, a document
+   confirming employment (if you attached one), records of this consent (version, time, IP address).
+3. Why. To create and verify your account and give you access to the platform data. The legal basis
+   is performance of the terms of use (GDPR Art. 6(1)(b)); this consent records your expression of
+   will.
+4. How long we keep it. Account data is kept while the account is active and for 30 more days, then
+   anonymised. The document is kept until the administrator decides and for 30 more days. Consent
+   records are kept for the account lifetime and 3 more years (proof of consent, GDPR Art. 7(1)).
+5. Where it is stored. Servers in the EU (Frankfurt). Personal data is not passed to third parties;
+   the mail service receives only your address and the notification text.
+6. Your rights. View and correct your data, get a copy of it, withdraw consent or delete the account
+   in your profile. Withdrawing consent means deleting the account.
+""",
+}
+
+
 def current_text() -> str:
     return TEXTS[CURRENT_VERSION]
+
+
+def current_text_en() -> str | None:
+    return TEXTS_EN.get(CURRENT_VERSION)

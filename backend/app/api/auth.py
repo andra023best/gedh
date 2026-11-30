@@ -90,6 +90,7 @@ def get_consent() -> dict:
     return {
         "text_version": consent.CURRENT_VERSION,
         "text": consent.current_text(),
+        "text_en": consent.current_text_en(),
         "published_at": consent.PUBLISHED_AT.isoformat(),
     }
 

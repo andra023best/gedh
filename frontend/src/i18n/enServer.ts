@@ -1,0 +1,31 @@
+// Переклад текстів, які надсилає сервер: повідомлення API, одиниці й визначення показників, примітки.
+// Ключ — український текст із сервера; невідомі тексти показуються українською.
+export const EN_SERVER: Record<string, string> = {
+  'Якщо дані коректні, на вказану адресу надіслано лист. Перевірте пошту.': 'If the details are correct, an e-mail has been sent to the address. Check your mail.',
+  'E-mail підтверджено. Заявку передано адміністратору на розгляд.': 'E-mail confirmed. The request has been passed to an administrator for review.',
+  'Пароль змінено. Увійдіть з новим паролем.': 'The password has been changed. Sign in with the new one.',
+  '% ВВП': '% of GDP',
+  'попередній місяць = 100': 'previous month = 100',
+  млрд: 'bn',
+  млн: 'm',
+  'ставка ЄЦБ (ряд BIS XM)': 'ECB rate (BIS series XM)',
+  'Валовий внутрішній продукт у поточних цінах': 'Gross domestic product at current prices',
+  'Зміна реального ВВП до попереднього року': 'Change in real GDP from the previous year',
+  'ВВП у поточних цінах на одну особу': 'GDP at current prices per person',
+  'Зміна індексу споживчих цін за рік': 'Change in the consumer price index over the year',
+  'Частка безробітних у робочій силі': 'Share of the unemployed in the labour force',
+  'Валовий борг сектору загального урядування': 'Gross debt of the general government sector',
+  'Сальдо поточного рахунку платіжного балансу': 'Current account balance of the balance of payments',
+  'Експорт мінус імпорт товарів і послуг': 'Exports minus imports of goods and services',
+  'Експорт товарів і послуг': 'Exports of goods and services',
+  'Ставка центрального банку на кінець року': 'Central bank rate at the end of the year',
+  'Індекс цін споживчого кошика до попереднього місяця': 'Consumer basket price index versus the previous month',
+  'Частка кредитора в загальному обсязі державного боргу': 'Creditor’s share of total government debt',
+  'Експорт товарів до країни-партнера': 'Exports of goods to the partner country',
+  'Середня номінальна місячна заробітна плата': 'Average nominal monthly wage',
+  'Оборот підприємств малого роздрібу': 'Turnover of small retail businesses',
+  'ВРП у поточних цінах': 'Gross regional product at current prices',
+  'Автоматичний імпорт з API джерела; гармонізація кодів країн (ISO 3166), одиниць, масштабу й частоти; перевірка якості Q-02 – Q-10':
+    'Automatic import from the source API; harmonisation of country codes (ISO 3166), units, scale and frequency; quality check Q-02 – Q-10',
+  'конектор GEDH': 'GEDH connector',
+};

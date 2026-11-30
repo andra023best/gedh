@@ -1,7 +1,8 @@
-// Коди помилок API → зрозумілий текст (NFR-22: без технічних деталей). EN додамо разом з i18n (Е6).
+// Коди помилок API → зрозумілий текст обраною мовою (NFR-22: без технічних деталей).
+import { localized, t } from '../i18n';
 import { ApiError } from './session';
 
-const UK: Record<string, string> = {
+const UK: Record<string, string> = localized<Record<string, string>>({
   INVALID_CREDENTIALS: 'Невірний e-mail або пароль.',
   ACCOUNT_LOCKED: 'Забагато невдалих спроб. Вхід тимчасово заблоковано.',
   ACCOUNT_NOT_ACTIVE: 'Обліковий запис ще не активний.',
@@ -45,9 +46,9 @@ const UK: Record<string, string> = {
   ALREADY_EXISTS: 'Запис із таким кодом уже є.',
   API_KEY_LIMIT: 'Уже є 3 чинні ключі — спершу відкличте непотрібний.',
   API_KEY_INVALID: 'API-ключ недійсний або відкликаний.',
-};
+});
 
-export const STATUS_UK: Record<string, string> = {
+export const STATUS_UK: Record<string, string> = localized<Record<string, string>>({
   PENDING_EMAIL: 'очікує підтвердження e-mail',
   PENDING_REVIEW: 'очікує розгляду адміністратором',
   ACTIVE: 'активний',
@@ -57,26 +58,28 @@ export const STATUS_UK: Record<string, string> = {
   PENDING: 'на розгляді',
   NEEDS_CLARIFICATION: 'потребує уточнення',
   APPROVED: 'схвалено',
-};
+});
 
-export const ROLE_UK: Record<string, string> = {
+export const ROLE_UK: Record<string, string> = localized<Record<string, string>>({
   ANALYST: 'Аналітик',
   ORG_REPRESENTATIVE: 'Представник організації',
   DATA_PROVIDER: 'Постачальник даних',
   ADMIN: 'Адміністратор',
   DG_OFFICER: 'DG-офіцер',
-};
+});
 
 export function errorText(err: unknown): string {
   if (err instanceof ApiError) {
-    const base = UK[err.code] ?? `Помилка (${err.code}).`;
+    const base = UK[err.code] ?? t('Помилка ({code}).', { code: err.code });
     if (err.code === 'ACCOUNT_NOT_ACTIVE' && typeof err.body.status === 'string') {
-      return `Обліковий запис ${STATUS_UK[err.body.status] ?? err.body.status}.`;
+      return t('Обліковий запис {status}.', { status: STATUS_UK[err.body.status] ?? err.body.status });
     }
     if (typeof err.body.retry_after === 'number') {
-      return `${base} Спробуйте через ${Math.ceil(err.body.retry_after / 60)} хв.`;
+      return `${base} ${t('Спробуйте через {n} хв.', { n: Math.ceil(err.body.retry_after / 60) })}`;
     }
     return base;
   }
-  return 'Сервер недоступний. Спробуйте ще раз.';
+  return t('Сервер недоступний. Спробуйте ще раз.');
 }
+
+export const roleName = (role: string) => ROLE_UK[role] ?? role;

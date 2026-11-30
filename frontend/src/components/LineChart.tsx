@@ -1,6 +1,7 @@
 // Графік часових рядів (FR-08, FR-10) у чистому SVG: до 4 рядів, пропуски — розрив лінії (UC-05 EX1, без інтерполяції).
-// Оформлення — пізніше разом із дизайном (S-05); кольори задано класами .series-0 … .series-3.
+// Кольори задано класами .series-0 … .series-3.
 import { useState } from 'react';
+import { t as tr } from '../i18n';
 
 export type Point = { x: string; y: number | null };
 export type Series = { label: string; points: Point[] };
@@ -25,7 +26,7 @@ export default function LineChart({ series, format }: { series: Series[]; format
   const [hoverX, setHoverX] = useState<string | null>(null);
   const xs = [...new Set(series.flatMap((s) => s.points.map((p) => p.x)))].sort();
   const ys = series.flatMap((s) => s.points.map((p) => p.y)).filter((v): v is number => v !== null);
-  if (xs.length === 0 || ys.length === 0) return <p className="hint">Немає значень для графіка.</p>;
+  if (xs.length === 0 || ys.length === 0) return <p className="hint">{tr('Немає значень для графіка.')}</p>;
 
   let lo = Math.min(...ys);
   let hi = Math.max(...ys);
@@ -62,7 +63,7 @@ export default function LineChart({ series, format }: { series: Series[]; format
 
   return (
     <div className="chart">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Графік часового ряду" onMouseLeave={() => setHoverX(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={tr('Графік часового ряду')} onMouseLeave={() => setHoverX(null)}>
         {ticks.map((t) => (
           <g key={t} className="grid">
             <line x1={M.left} x2={W - M.right} y1={py(t)} y2={py(t)} />
@@ -108,7 +109,7 @@ export default function LineChart({ series, format }: { series: Series[]; format
           return (
             <span key={s.label} className={`legend series-${i}`}>
               <span className="swatch" /> {s.label}
-              {hoverX && ` — ${v === null || v === undefined ? 'н/д' : format(v)}`}
+              {hoverX && ` — ${v === null || v === undefined ? tr('н/д') : format(v)}`}
             </span>
           );
         })}

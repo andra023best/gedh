@@ -1,13 +1,14 @@
 // UC-03 «Увійти в систему» (FR-05).
 import { useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { t } from '../i18n';
 import { errorText } from '../lib/messages';
 import { login } from '../lib/session';
 
 export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const from = (location.state as { from?: string } | null)?.from ?? '/data';
+  const from = (location.state as { from?: string } | null)?.from ?? '/';
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -18,17 +19,10 @@ export default function LoginPage() {
     setBusy(true);
     setError(null);
     try {
-      const t = await login(email.trim(), password);
-      const home: Record<string, string> = {
-        ADMIN: '/admin/registrations',
-        DATA_PROVIDER: '/provider',
-        DG_OFFICER: '/dg/review',
-        ORG_REPRESENTATIVE: '/requests',
-      };
-      // Адресу чужого розділу, запам'ятовану після виходу іншого користувача, не використовуємо
-      const foreign = ['/admin', '/provider', '/dg', '/requests', '/grants'].some((p) => from.startsWith(p));
-      const target = home[t.user.role] ?? (foreign ? '/data' : from);
-      navigate(target, { replace: true });
+      await login(email.trim(), password);
+      // Після входу — на карту (S-44). Адресу розділу для окремих ролей не використовуємо: її міг лишити інший користувач
+      const roleOnly = ['/admin', '/provider', '/dg', '/requests', '/grants', '/audit', '/system'].some((p) => from.startsWith(p));
+      navigate(roleOnly ? '/' : from, { replace: true });
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -38,14 +32,14 @@ export default function LoginPage() {
 
   return (
     <section className="narrow">
-      <h1>Вхід</h1>
+      <h1>{t('Вхід')}</h1>
       <form onSubmit={submit} className="form">
         <label>
           E-mail
           <input type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
         </label>
         <label>
-          Пароль
+          {t('Пароль')}
           <input
             type="password"
             autoComplete="current-password"
@@ -56,14 +50,14 @@ export default function LoginPage() {
         </label>
         {error && <p className="error" role="alert">{error}</p>}
         <button type="submit" disabled={busy}>
-          {busy ? 'Вхід…' : 'Увійти'}
+          {busy ? t('Вхід…') : t('Увійти')}
         </button>
       </form>
       <p>
-        Немає облікового запису? <Link to="/register">Зареєструватися</Link>
+        {t('Немає облікового запису?')} <Link to="/register">{t('Зареєструватися')}</Link>
       </p>
       <p>
-        <Link to="/forgot-password">Забули пароль?</Link>
+        <Link to="/forgot-password">{t('Забули пароль?')}</Link>
       </p>
     </section>
   );

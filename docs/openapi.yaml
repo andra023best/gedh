@@ -72,6 +72,27 @@ security:
 
 paths:
   # ================================================================ service
+  /locale:
+    get:
+      tags: [service]
+      summary: Країна відвідувача для вибору мови (FR-13)
+      description: >-
+        Код країни із заголовка Vercel `x-vercel-ip-country`. IP-адреса не читається й не зберігається (S-44).
+      operationId: getLocale
+      security: []
+      x-roles: [GUEST]
+      responses:
+        "200":
+          description: Код країни або null, якщо її не визначено
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  country:
+                    type: [string, "null"]
+                    description: ISO 3166-1 alpha-2
+
   /health:
     get:
       tags: [service]
@@ -2442,6 +2463,9 @@ components:
       type: object
       required: [text_version, text, published_at]
       properties:
+        text_en:
+          type: [string, "null"]
+          description: Довідковий переклад тієї самої версії (S-46); приймається український текст
         text_version: { type: string, example: "1.0" }
         text: { type: string, description: "Мета, правова підстава (GDPR ст. 6(1)(b)), строки, права суб'єкта" }
         published_at: { type: string, format: date-time }
