@@ -74,14 +74,14 @@ export function dismissSuggestion() {
 }
 
 let asked = false;
-/** Країна за IP (заголовок Vercel, IP не зберігається): мова за країною або пропозиція змінити її. */
+/** Країна за IP: Vercel сам обирає файл locale*.json (vercel.json), наш сервер IP не бачить. Мова за країною або пропозиція. */
 export async function detectLang(): Promise<void> {
   if (asked) return;
   asked = true;
   const started = Date.now();
   let country: string | null = null;
   try {
-    const res = await fetch('/api/locale');
+    const res = await fetch('/locale.json');
     if (!res.ok) return;
     country = ((await res.json()) as { country?: string | null }).country ?? null;
   } catch {

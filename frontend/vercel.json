@@ -30,6 +30,33 @@
       ]
     },
     {
+      "src": "/locale.json",
+      "has": [
+        {
+          "type": "header",
+          "key": "x-vercel-ip-country",
+          "value": "UA"
+        }
+      ],
+      "headers": {
+        "Cache-Control": "private, no-store"
+      },
+      "dest": "/locale-ua.json"
+    },
+    {
+      "src": "/locale.json",
+      "has": [
+        {
+          "type": "header",
+          "key": "x-vercel-ip-country"
+        }
+      ],
+      "headers": {
+        "Cache-Control": "private, no-store"
+      },
+      "dest": "/locale-other.json"
+    },
+    {
       "handle": "filesystem"
     },
     {
