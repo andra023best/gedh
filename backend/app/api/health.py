@@ -1,9 +1,8 @@
-"""GET /api/health — перевірка живості й «пробудження» сервера; GET /api/locale — країна для вибору мови."""
+"""GET /api/health — перевірка живості для Render і «пробудження» сервера з інтерфейсу."""
 
-import re
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter
 
 from app import __version__
 from app.core.config import get_settings
@@ -36,14 +35,3 @@ def health() -> dict:
             if bad
         ],
     }
-
-
-@router.get("/locale")
-def locale(request: Request, response: Response) -> dict:
-    """Країна відвідувача (ISO 3166-1 alpha-2) із заголовка Vercel — лише щоб обрати мову (FR-13, S-44).
-
-    IP не читається й не зберігається; запис у БД не створюється. Локально заголовка немає — null.
-    """
-    response.headers["Cache-Control"] = "private, no-store"
-    code = (request.headers.get("x-vercel-ip-country") or "").upper()
-    return {"country": code if re.fullmatch(r"[A-Z]{2}", code) else None}
