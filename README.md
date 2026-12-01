@@ -44,15 +44,10 @@
 
 ## Шлях закритих даних
 
-```mermaid
-flowchart LR
-    A["Заявка<br>організації"] --> B["Адміністратор<br>погоджує"]
-    B --> C["Постачальник<br>погоджує"]
-    C --> D["Угода"]
-    D --> E["Дозвіл<br>до 180 днів"]
-    E --> F["Вивантаження"]
-    F --> G["Підтвердження<br>видалення"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/flow-dark.svg">
+  <img alt="Заявка → погодження адміністратора → погодження постачальника → угода → дозвіл до 180 днів → вивантаження → завершення" src="docs/images/flow-light.svg" width="100%">
+</picture>
 
 - **Ніхто не вирішує сам.** Заявник не погоджує власну заявку, постачальник не публікує власний набір.
 - **Якість — до публікації.** Файл проходить одинадцять правил, а DG-офіцер звіряє першоджерело.
@@ -84,14 +79,10 @@ flowchart LR
 
 ## Як побудовано
 
-```mermaid
-flowchart LR
-    U(["Браузер"]) --> V["Vercel<br>React, TypeScript"]
-    V -- "/api" --> R["Render, Франкфурт<br>FastAPI, Python 3.13"]
-    R --> N[("Neon, Франкфурт<br>PostgreSQL 17")]
-    S["World Bank · IMF · BIS"] -- "імпорт за розкладом" --> R
-    R --> M["Brevo<br>листи"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
+  <img alt="Браузер → Vercel → Render (FastAPI) → Neon (PostgreSQL); імпорт із World Bank, IMF, BIS; листи через Brevo" src="docs/images/architecture-light.svg" width="100%">
+</picture>
 
 | Папка | Що там |
 |---|---|
@@ -174,11 +165,9 @@ GitHub Actions виконує їх на кожен push і pull request, а ще
 
 ## Команда
 
-| | |
-|---|---|
-| **Щербина Андрій** | керівник проєкту, frontend, логіка Data Governance |
-| **Шабловський Тимофій** | архітектор, backend і база даних |
-| **Шалайко Павло** | бізнес-аналітик, тестування |
+- **Щербина Андрій** — керівник проєкту, frontend, логіка Data Governance
+- **Шабловський Тимофій** — архітектор, backend і база даних
+- **Шалайко Павло** — бізнес-аналітик, тестування
 
 Командний проєкт з дисципліни «Проєктування інформаційних систем», група ОІ-34.
 
