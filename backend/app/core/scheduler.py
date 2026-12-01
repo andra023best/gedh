@@ -18,7 +18,7 @@ import time as _time
 import uuid
 from datetime import UTC, date, datetime, time
 
-from sqlalchemy import or_, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -61,6 +61,7 @@ def finish(name: str, result: dict) -> None:
 def run_job(name: str, rid: str, scheduled: bool = True, now: datetime | None = None) -> dict:
     """Виконує задачу (без перевірки «чи вже була сьогодні» — це робить claim)."""
     from app.api.jobs import apply_retention, expire_grants  # локально: уникаємо циклу імпорту
+    from app.core import integrity
     from app.core.backup import run_backup
     from app.ingestion.service import run_all
     from app.models.enums import RunTrigger
@@ -68,10 +69,14 @@ def run_job(name: str, rid: str, scheduled: bool = True, now: datetime | None = 
     now = now or datetime.now(UTC)
     try:
         if name == "daily":
+            # S-52: порушено ланцюжок → докази не видаляємо, а справні копії не витісняємо зіпсованими
+            chain = integrity.run_check("daily")
+            paused = {"status": "skipped", "reason": "AUDIT_CHAIN_BROKEN"}
             result = {
+                "audit_chain": {"ok": chain.ok, "checked": chain.checked, "broken": chain.first_broken_seq},
                 "grants": expire_grants(rid, now),
-                "retention": apply_retention(rid, now),
-                "backup": _safe(lambda: run_backup(now.date())),
+                "retention": apply_retention(rid, now) if chain.ok else paused,
+                "backup": _safe(lambda: run_backup(now.date())) if chain.ok else paused,
             }
         else:
             with new_session() as db:
@@ -81,7 +86,38 @@ def run_job(name: str, rid: str, scheduled: bool = True, now: datetime | None = 
         log.exception("job %s failed", name)
         result = {"error": f"{type(exc).__name__}: {exc}"[:500]}
     finish(name, result)
+    if problem := _problem(result):
+        _safe(lambda: _alert(name, problem, now.date()))
     return result
+
+
+def _problem(result: dict) -> str | None:
+    if result.get("error"):
+        return str(result["error"])
+    backup = result.get("backup") or {}
+    return f"резервна копія: {backup.get('error')}" if backup.get("status") == "error" else None
+
+
+def _alert(name: str, problem: str, day: date) -> None:
+    """S-57: збій задачі адміністратори бачать одразу, а не коли самі зайдуть на «Стан системи»."""
+    from app.core.notifier import already_sent, notify
+    from app.models.enums import AccountStatus, Priority, Role
+    from app.models.identity import User
+
+    with new_session() as db:
+        q = select(User).where(User.role == Role.ADMIN, User.status == AccountStatus.ACTIVE)
+        ref = f"{name}-{day.isoformat()}"
+        users = [u for u in db.scalars(q) if not already_sent(db, u.id, "JOB_FAILED", ref)]
+        notify(
+            db,
+            users,
+            "GEDH: збій службової задачі",
+            f"Задачу не виконано: {problem[:300]}",
+            link="/system",
+            kind="JOB_FAILED",
+            ref=ref,
+            priority=Priority.CRITICAL,
+        )
 
 
 def _safe(fn):

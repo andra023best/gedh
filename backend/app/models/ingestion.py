@@ -72,6 +72,8 @@ class QualityReport(Base):
         ForeignKey("dataset_versions.id", ondelete="CASCADE"), unique=True
     )
     created_at: Mapped[datetime] = created_at()
+    # пояснення постачальника до попереджень (UC-12 AC1), його читає DG-офіцер (S-53)
+    warnings_comment: Mapped[str | None] = mapped_column(Text)
     records_total: Mapped[int] = mapped_column(Integer)
     critical_count: Mapped[int] = mapped_column(Integer)
     warning_count: Mapped[int] = mapped_column(Integer)

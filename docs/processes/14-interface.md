@@ -40,6 +40,35 @@
   `text` — чинний український, `text_en` — довідковий переклад тієї самої версії. Нова версія — у `backend/app/core/consent.py`
   (обидві мови з однаковими номерами розділів, це перевіряє `test_consent_text.py`).
 
+## Набори, перевірка, журнал (S-51)
+- `DatasetPages.tsx`: список ліворуч, зміст праворуч; завантаження — вікно збоку (`components/Sheet.tsx`).
+- Звіт якості — `components/QualityReport.tsx`: 11 правил, стан кожного виводиться з порушень звіту.
+- Повідомлення сервера зі значеннями перекладають шаблони `EN_PATTERNS` (`i18n/enServer.ts`): змінили текст правила на сервері —
+  оновіть шаблон, інакше в EN буде український текст.
+- `AuditPage.tsx`: кожен запит — запис у журналі, тож автоматичних оновлень немає.
+
+## Календар і бокові вікна (S-52)
+- `components/DatePicker.tsx`: `DateRange` — період, `DateField` — день. Рядки РРРР-ММ-ДД; для форм — приховані поля `names`.
+  Рахунок дат — `lib/dates.ts` (у UTC, з тестами). Стандартне `<input type="date">` не використовуємо: його вигляд не змінити.
+- `components/Sheet.tsx`: закриття клацанням поза вікном, Esc, кнопкою. `keep` лишає вміст — для форм, щоб не стерти введене.
+
+## Адміністрування й особисте (S-54)
+- `AdminRegistrationsPage`, `ConnectorsPage` (розклад словами — `lib/cron.ts`), `ReferencePage`, `SystemPage`, `NotificationsPage`, `ProfilePage`.
+- `components/Toggle.tsx` — дія діє одразу (увімкнено / активна); галочка — лише у формах.
+- Неперекладених сторінок немає: `i18n.test.ts` перевіряє всі файли.
+
+## Карта (S-57)
+- `components/CoverageMap.tsx` — сторінка, панель країн, картка; `Globe.tsx` — обертання, наведення (`focus`), наближення (`selected`).
+- `lib/world.ts` → `fixBorders`: Крим у контурі України. Оновлюєте `world-atlas` — `world.test.ts` має лишитися зеленим.
+- Розміри кулі — `globeBox` (`lib/world.ts`); назви всіх країн — `lib/countryNames.ts` (S-58).
+- `components/Flag.tsx` — прапори flag-icons (MIT) за `iso2` країни; без коду — порожній прямокутник.
+
+## Списки, файли, профіль (S-56)
+- `components/Select.tsx` пишеться як звичайний select із `<option>`; стандартний `<select>` не використовуємо.
+- `components/FileDrop.tsx` — єдине поле файлу. `components/LifeDemo.tsx` — етапи персональних даних (`/about#life`).
+- `components/OrgFields.tsx` — поля заявки організації, однакові в реєстрації й профілі; `pages/UsersPage.tsx` — користувачі (S-59).
+- Профіль: `pages/ProfilePage.tsx`; сервер — `backend/app/api/account.py`, тести `test_account.py`.
+
 ## Глобус (UC-04, NFR-24)
 - `components/Globe.tsx` (canvas, d3-geo): обертається сам, можна крутити, натискання відкриває профіль країни.
 - Обертання зупиняють наведення, кнопка й системна настройка «менше анімації». Є пласка карта й список країн поруч

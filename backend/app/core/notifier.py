@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import mail
+from app.models.enums import Priority
 from app.models.identity import User
 from app.models.technical import Notification
 
@@ -24,6 +25,7 @@ def notify(
     link: str | None = None,
     kind: str = "STATUS",
     ref: str | None = None,
+    priority: Priority = Priority.INFO,
 ) -> int:
     """Додає сповіщення кожному адресату (без повторів) і надсилає лист. Повертає кількість адресатів."""
     seen: dict = {}
@@ -36,6 +38,7 @@ def notify(
                 user_id=u.id,
                 kind=kind,
                 ref=ref,
+                priority=priority.value,
                 title=subject.removeprefix("GEDH: ")[:200],
                 text=text,
                 link=link,

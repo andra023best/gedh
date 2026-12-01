@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { errorText } from './messages';
 import { __setToken, api, ApiError, getUser } from './session';
 
-const user = { id: 'u1', full_name: 'Тест', role: 'ANALYST', status: 'ACTIVE', organization: null } as const;
+const user = { id: 'u1', display_name: 'Тест', nickname: 'Тест', full_name: null, role: 'ANALYST', status: 'ACTIVE', organization: null } as const;
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 

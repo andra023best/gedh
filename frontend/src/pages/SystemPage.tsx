@@ -1,180 +1,181 @@
-// Етап Е0 (S-05): сторінка перевірки, що система працює наскрізь. Без дизайну — він буде пізніше.
-import { useEffect, useState } from 'react';
-import { fetchWithWake, getJson, sha256Hex, type WakeProgress } from '../api';
+// Стан системи для адміністратора (S-54): сервер, база, налаштування й службові задачі (S-40).
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { fmtTime, localized, t } from '../i18n';
+import { errorText } from '../lib/messages';
+import { api, post } from '../lib/session';
 
 type Health = {
   status: string;
   version: string;
-  env: string;
-  started_at: string;
   uptime_s: number;
-  db: { status: string; latency_ms?: number; server_version?: string; error?: string };
+  started_at: string;
+  db: { status: string; latency_ms?: number; server_version?: string; app_role?: string; error?: string };
+  warnings: string[];
+};
+type Job = {
+  name: string;
+  trigger: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  result: Record<string, unknown> | null;
 };
 
-type Check = { ok: boolean | null; text: string };
-const pending: Check = { ok: null, text: 'не перевірено' };
+const WARNING_UK = localized<Record<string, string>>({
+  JWT_SECRET_EPHEMERAL: 'Ключ сесій тимчасовий: після перезапуску сервера всім доведеться увійти знову.',
+  MAIL_DISABLED: 'Пошту вимкнено: листи не надсилаються.',
+});
+const JOB_UK = localized<Record<string, string>>({
+  daily: 'Дозволи, строки зберігання, резервна копія',
+  import: 'Імпорт відкритих даних',
+});
+const TRIGGER_UK = localized<Record<string, string>>({
+  github: 'будильник GitHub',
+  'catch-up': 'сервер сам',
+  admin: 'адміністратор',
+});
 
-function Mark({ ok }: { ok: boolean | null }) {
-  return <span className="mark">{ok === null ? '⏳' : ok ? '✅' : '❌'}</span>;
+type Daily = {
+  audit_chain?: { ok: boolean };
+  grants?: { expired?: number; reminded?: number; review_reminders?: number };
+  retention?: { accounts_anonymized?: number };
+  backup?: { status?: string; snapshot?: string; reason?: string; error?: string };
+};
+
+/** Рядки результату задачі; помилка — першою. */
+function summary(j: Job): { ok: boolean; lines: string[] } {
+  const r = j.result;
+  if (!r) return { ok: true, lines: [j.started_at && !j.finished_at ? t('виконується…') : t('ще не запускалась')] };
+  if (r.error) return { ok: false, lines: [String(r.error)] };
+  if (j.name !== 'daily') {
+    const list = (r.connectors ?? []) as { status: string }[];
+    const good = list.filter((x) => x.status === 'SUCCEEDED').length;
+    return {
+      ok: good === list.length,
+      lines: [list.length ? t('запущено {n}, успішно {m}', { n: list.length, m: good }) : t('сьогодні за розкладом нічого')],
+    };
+  }
+  const d = r as Daily;
+  const broken = d.audit_chain?.ok === false;
+  const b = d.backup ?? {};
+  const copy =
+    b.status === 'ok'
+      ? t('копія {name}', { name: b.snapshot })
+      : broken
+        ? t('копію не зроблено: журнал аудиту порушено')
+        : b.status === 'skipped'
+          ? t('копії вимкнено: немає ключа Neon')
+          : t('копія: {error}', { error: b.error });
+  return {
+    ok: !broken && b.status !== 'error',
+    lines: [
+      copy,
+      t('завершено дозволів: {n}, нагадувань: {m}, анонімізовано: {k}', {
+        n: d.grants?.expired ?? 0,
+        m: (d.grants?.reminded ?? 0) + (d.grants?.review_reminders ?? 0),
+        k: d.retention?.accounts_anonymized ?? 0,
+      }),
+    ],
+  };
+}
+
+function uptime(s: number): string {
+  if (s < 120) return t('{n} с', { n: s });
+  return s < 7200 ? t('{n} хв', { n: Math.round(s / 60) }) : t('{n} год', { n: Math.round(s / 3600) });
 }
 
 export default function SystemPage() {
-  const [wake, setWake] = useState<WakeProgress | null>(null);
-  const [health, setHealth] = useState<Health | null>(null);
-  const [healthCheck, setHealthCheck] = useState<Check>({ ok: null, text: 'з’єднання з сервером…' });
-  const [cookie, setCookie] = useState<Check>(pending);
-  const [headers, setHeaders] = useState<unknown>(null);
-  const [upload, setUpload] = useState<Check>(pending);
+  const qc = useQueryClient();
+  const health = useQuery({ queryKey: ['health'], queryFn: () => api<Health>('/health'), refetchInterval: 30_000 });
+  const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => api<Job[]>('/admin/jobs'), refetchInterval: 10_000 });
+  const [error, setError] = useState<string | null>(null);
+  const h = health.data;
 
-  function recheckHealth() {
-    setHealth(null);
-    setHealthCheck({ ok: null, text: 'з’єднання з сервером…' });
-    void checkHealth();
-  }
-
-  async function checkHealth() {
-    const started = Date.now();
+  async function run(name: string) {
+    setError(null);
     try {
-      const res = await fetchWithWake('/api/health', { onProgress: setWake });
-      const body = (await res.json()) as Health;
-      setHealth(body);
-      const seconds = ((Date.now() - started) / 1000).toFixed(1);
-      setHealthCheck({ ok: res.ok, text: `сервер відповів за ${seconds} с` });
+      await post(`/admin/jobs/${name}/run`);
+      void qc.invalidateQueries({ queryKey: ['jobs'] });
     } catch (err) {
-      setHealthCheck({ ok: false, text: `сервер недоступний: ${String(err)}` });
-    } finally {
-      setWake(null);
+      setError(errorText(err));
     }
   }
-
-  async function checkCookie() {
-    setCookie(pending);
-    try {
-      const { set } = await getJson<{ set: string }>('/api/diag/cookie', { method: 'POST' });
-      const got = await getJson<{ received: boolean; value: string | null }>('/api/diag/cookie');
-      setCookie(
-        got.received && got.value === set
-          ? { ok: true, text: `cookie встановлено й повернуто (${set})` }
-          : { ok: false, text: `cookie не повернулося: ${JSON.stringify(got)}` },
-      );
-    } catch (err) {
-      setCookie({ ok: false, text: String(err) });
-    }
-  }
-
-  async function checkHeaders() {
-    try {
-      setHeaders(await getJson('/api/diag/request'));
-    } catch (err) {
-      setHeaders(String(err));
-    }
-  }
-
-  async function sendFile(file: Blob, name: string) {
-    setUpload({ ok: null, text: `надсилаю ${name} (${(file.size / 1024 / 1024).toFixed(2)} МБ)…` });
-    const started = Date.now();
-    try {
-      const localHash = await sha256Hex(await file.arrayBuffer());
-      const form = new FormData();
-      form.append('file', file, name);
-      const res = await getJson<{ size: number; sha256: string }>('/api/diag/upload', {
-        method: 'POST',
-        body: form,
-      });
-      const seconds = ((Date.now() - started) / 1000).toFixed(1);
-      const same = res.sha256 === localHash && res.size === file.size;
-      setUpload({
-        ok: same,
-        text: same
-          ? `файл дійшов цілим: ${res.size} байт за ${seconds} с, SHA-256 збігається`
-          : `файл пошкоджено: сервер отримав ${res.size} байт, хеш ${res.sha256}`,
-      });
-    } catch (err) {
-      const rejected = String(err).includes('FILE_TOO_LARGE');
-      setUpload({
-        ok: rejected && file.size > 5 * 1024 * 1024,
-        text: rejected ? `${name}: сервер відмовив — файл понад 5 МБ (FILE_TOO_LARGE)` : `${name}: ${String(err)}`,
-      });
-    }
-  }
-
-  function sendGenerated(bytes: number) {
-    const data = new Uint8Array(bytes);
-    for (let i = 0; i < bytes; i++) data[i] = 32 + (i % 90);
-    void sendFile(new Blob([data], { type: 'text/csv' }), `test_${bytes}.csv`);
-  }
-
-  useEffect(() => {
-    void checkHealth();
-  }, []);
 
   return (
-    <main>
-      <h1>GEDH — перевірка системи (етап Е0)</h1>
-      <p>
-        Сторінка перевіряє ланцюжок браузер → Vercel → Render → Neon. Дизайн сайту буде пізніше.
-      </p>
+    <section>
+      <h1>{t('Стан системи')}</h1>
+      {health.error && <p className="error">{errorText(health.error)}</p>}
+      {health.isLoading && <p>{t('Завантаження…')}</p>}
+      {h && (
+        <ul className="cards">
+          <li>
+            <span className="status good">{t('Сервер')}</span>
+            <b>{uptime(h.uptime_s)}</b>
+            <small>{t('без перезапуску, версія {v}', { v: h.version })}</small>
+          </li>
+          <li>
+            <span className={h.db.status === 'ok' ? 'status good' : 'status bad'}>{t('База даних')}</span>
+            <b>{h.db.status === 'ok' ? t('{n} мс', { n: h.db.latency_ms ?? 0 }) : t('недоступна')}</b>
+            <small>{h.db.status === 'ok' ? `PostgreSQL ${h.db.server_version?.split(' ')[0] ?? ''}` : h.db.error}</small>
+          </li>
+          <li>
+            {/* DG-19: застосунок працює від ролі, яка не має прав змінювати журнал */}
+            <span className={h.db.app_role === 'gedh_app' ? 'status good' : 'status wait'}>{t('Захист журналу')}</span>
+            <b>{h.db.app_role === 'gedh_app' ? t('діє') : t('частково')}</b>
+            <small>
+              {h.db.app_role === 'gedh_app' ? t('застосунок не може змінювати записи') : t('лише тригери бази')}
+            </small>
+          </li>
+        </ul>
+      )}
+      {h?.warnings.map((w) => (
+        <p key={w} className="status wait">
+          {WARNING_UK[w] ?? w}
+        </p>
+      ))}
 
-      <section>
-        <h2>
-          <Mark ok={healthCheck.ok} /> 1. Сервер і база даних
-        </h2>
-        <p>{healthCheck.text}</p>
-        {wake && (
-          <p className="warn">
-            Сервер прокидається (безкоштовний тариф засинає після 15 хв простою): спроба {wake.attempt}, минуло{' '}
-            {Math.round(wake.elapsedMs / 1000)} с…
-          </p>
-        )}
-        {health && (
-          <ul>
-            <li>
-              версія API: {health.version}, середовище: {health.env}
-            </li>
-            <li>
-              сервер працює {health.uptime_s} с (мале значення = щойно був холодний старт)
-            </li>
-            <li>
-              <Mark ok={health.db.status === 'ok'} /> база даних: {health.db.status}
-              {health.db.server_version && `, PostgreSQL ${health.db.server_version}`}
-              {health.db.latency_ms !== undefined && `, ${health.db.latency_ms} мс`}
-              {health.db.error && `, помилка ${health.db.error}`}
-            </li>
-          </ul>
-        )}
-        <button onClick={recheckHealth}>Перевірити ще раз</button>
-      </section>
-
-      <section>
-        <h2>
-          <Mark ok={cookie.ok} /> 2. Cookie через проксі
-        </h2>
-        <p>Майбутній токен оновлення зберігатиметься в httpOnly cookie — він має доходити до API.</p>
-        <p>{cookie.text}</p>
-        <button onClick={checkCookie}>Перевірити cookie</button>
-      </section>
-
-      <section>
-        <h2>3. Заголовки запиту на сервері</h2>
-        <p>Звідси видно, у якому заголовку приходить реальна IP-адреса клієнта.</p>
-        <button onClick={checkHeaders}>Показати</button>
-        {headers !== null && <pre>{JSON.stringify(headers, null, 2)}</pre>}
-      </section>
-
-      <section>
-        <h2>
-          <Mark ok={upload.ok} /> 4. Завантаження файлу
-        </h2>
-        <p>Набір даних може мати до 5 МБ — файл має пройти через проксі без змін.</p>
-        <p>{upload.text}</p>
-        <button onClick={() => sendGenerated(100 * 1024)}>100 КБ</button>{' '}
-        <button onClick={() => sendGenerated(5 * 1024 * 1024 - 1024)}>майже 5 МБ</button>{' '}
-        <button onClick={() => sendGenerated(5 * 1024 * 1024 + 1)}>понад 5 МБ (має бути відмова)</button>{' '}
-        <label>
-          або свій файл:{' '}
-          <input type="file" onChange={(e) => e.target.files?.[0] && sendFile(e.target.files[0], e.target.files[0].name)} />
-        </label>
-      </section>
-    </main>
+      <h2>{t('Службові задачі')}</h2>
+      <p className="hint">{t('Щодня після 03:00 UTC, сервер запускає їх сам. Повторний запуск безпечний.')}</p>
+      {error && <p className="error">{error}</p>}
+      {jobs.error && <p className="error">{errorText(jobs.error)}</p>}
+      <table>
+        <thead>
+          <tr>
+            <th>{t('Задача')}</th>
+            <th>{t('Останній запуск')}</th>
+            <th>{t('Результат')}</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {jobs.data?.map((j) => {
+            const s = summary(j);
+            const running = Boolean(j.started_at && !j.finished_at);
+            return (
+              <tr key={j.name}>
+                <td>{JOB_UK[j.name] ?? j.name}</td>
+                <td>
+                  {fmtTime(j.started_at)}
+                  {j.trigger && <div className="hint">{TRIGGER_UK[j.trigger] ?? j.trigger}</div>}
+                </td>
+                <td>
+                  <span className={running ? 'status wait' : s.ok ? 'status good' : 'status bad'}>{s.lines[0]}</span>
+                  {s.lines.slice(1).map((x) => (
+                    <div key={x} className="hint">
+                      {x}
+                    </div>
+                  ))}
+                </td>
+                <td>
+                  <button type="button" disabled={running} onClick={() => void run(j.name)}>
+                    {t('Запустити зараз')}
+                  </button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </section>
   );
 }

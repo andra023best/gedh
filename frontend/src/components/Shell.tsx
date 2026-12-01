@@ -84,7 +84,8 @@ const GROUPS: { label: string; items: Item[] }[] = [
   {
     label: 'Адміністрування',
     items: [
-      { to: '/admin/registrations', label: 'Заявки на реєстрацію', roles: ['ADMIN'] },
+      { to: '/admin/registrations', label: 'Заявки організацій', roles: ['ADMIN'] },
+      { to: '/admin/users', label: 'Користувачі', roles: ['ADMIN'] },
       { to: '/admin/connectors', label: 'Конектори', roles: ['ADMIN'] },
       { to: '/admin/reference', label: 'Довідники', roles: ['ADMIN'] },
       { to: '/system', label: 'Стан системи', roles: ['ADMIN'] },
@@ -108,10 +109,12 @@ function Unread() {
     refetchInterval: 60_000,
   });
   const n = feed.data?.unread ?? 0;
+  const by = feed.data?.unread_by_priority ?? {};
+  const worst = by.CRITICAL ? 'critical' : by.ATTENTION ? 'attention' : ''; // колір точки — найвищий пріоритет
   if (!n) return null;
   return (
-    <span className="badge" aria-label={t('непрочитаних: {n}', { n })}>
-      {n}
+    <span className={`badge ${worst}`} aria-label={t('непрочитаних: {n}', { n })}>
+      {n > 99 ? '99+' : n}
     </span>
   );
 }
@@ -151,7 +154,7 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
       <div className="side-foot">
         <Toggles />
         <div className="who">
-          {user.full_name}
+          {user.display_name}
           <small>{roleName(user.role)}</small>
         </div>
         <button

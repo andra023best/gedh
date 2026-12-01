@@ -260,6 +260,16 @@ RESTRICTED_INDICATORS = [
     ),
 ]
 
+# Категорія закритого показника (концепція §4.3) — підказка форми завантаження (S-53)
+RESTRICTED_CATEGORY = {
+    "R_CPI": "PRICES",
+    "DEBT_CREDITOR": "FIN",
+    "TRADE_PARTNER": "TRADE",
+    "WAGE_REGION": "LABOUR",
+    "RETAIL_TURNOVER": "BUSINESS",
+    "GRP": "REGIONAL",
+}
+
 CATEGORIES = [
     ("PRICES", "Ціни та інфляція", "Prices and inflation"),
     ("FIN", "Фінанси та борг", "Finance and debt"),

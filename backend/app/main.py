@@ -10,6 +10,7 @@ from fastapi import APIRouter, FastAPI, Request
 
 from app import __version__
 from app.api import (
+    account,
     admin,
     admin_config,
     analytics,
@@ -22,10 +23,12 @@ from app.api import (
     jobs,
     me,
     notifications,
+    organizations,
     reference,
     uploads,
+    users,
 )
-from app.core import errors, scheduler
+from app.core import errors, forms, integrity, scheduler
 from app.core.config import get_settings
 from app.core.proxy_guard import ProxyGuardMiddleware
 
@@ -48,6 +51,9 @@ def create_app() -> FastAPI:
     api.include_router(health.router)
     api.include_router(auth.router)
     api.include_router(me.router)
+    api.include_router(account.router)
+    api.include_router(organizations.router)
+    api.include_router(users.router)
     api.include_router(admin.router)
     api.include_router(admin_config.router)
     api.include_router(reference.router)
@@ -62,6 +68,7 @@ def create_app() -> FastAPI:
         api.include_router(diag.router)
     app.include_router(api)
     errors.install(app)
+    forms.install()
 
     @app.middleware("http")
     async def request_id_and_headers(request: Request, call_next):
@@ -84,6 +91,7 @@ def create_app() -> FastAPI:
             )
         )
         response.headers["X-Request-ID"] = request.state.request_id
+        integrity.kick()  # S-52: після операцій, що додали записи, — перевірка всього ланцюжка у фоні
         scheduler.kick()  # S-40: наздогнати щоденні задачі, якщо GitHub не спрацював
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Cache-Control", "no-store")  # відповіді API з персональними даними

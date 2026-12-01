@@ -1,48 +1,44 @@
 // UC-12 (постачальник: завантаження, DQ-звіт, підтвердження попереджень) і UC-13 (DG-офіцер: перевірка, публікація).
+// Список ліворуч, зміст праворуч; форма завантаження — у вікні збоку (S-51).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { blobFetch } from '../lib/download';
+import QualityReport, { type Quality } from '../components/QualityReport';
+import Sheet from '../components/Sheet';
+import UploadForm from '../components/UploadForm';
+import { fmtDay, fmtTime, localized, serverText, t, ttl } from '../i18n';
+import { statusClass, VERSION_STATUS_UK } from '../lib/datasetStatus';
 import { errorText } from '../lib/messages';
-import { api, ApiError, post } from '../lib/session';
-import { VERSION_STATUS_UK } from '../lib/datasetStatus';
+import { api, post } from '../lib/session';
 
-type Issue = { rule_code: string; severity: 'CRITICAL' | 'WARNING'; record_ref: string; message: string };
-export type Version = {
+type Version = {
   id: string;
   dataset_id: string;
   dataset_title_ua: string | null;
+  dataset_title_en?: string | null;
   country_code: string | null;
   category_code: string | null;
+  is_synthetic: boolean | null;
   version_no: number;
   status: string;
   file_hash: string | null;
   created_at: string;
-  published_at: string | null;
   rejection_reason: string | null;
   uploaded_by: string | null;
   records: number;
   source: Record<string, string | null> | null;
-  quality_report: {
-    records_total: number;
-    critical_count: number;
-    warning_count: number;
-    score: number;
-    warnings_confirmed_at: string | null;
-    issues: Issue[];
-  } | null;
+  quality_report: Quality | null;
   diff?: { previous_version_no: number; added: number; removed: number; changed: number };
 };
 type ProviderDataset = {
   id: string;
   title_ua: string;
+  title_en?: string | null;
   category_code: string;
-  status: string;
-  versions: { id: string; version_no: number; status: string; created_at: string }[];
+  versions: { id: string; version_no: number; status: string }[];
 };
-type Category = { code: string; name_ua: string };
 
-const SOURCE_UK: Record<string, string> = {
+const SOURCE_UK = localized<Record<string, string>>({
   document_title: 'Документ',
   document_number: 'Номер',
   document_date: 'Дата',
@@ -50,377 +46,321 @@ const SOURCE_UK: Record<string, string> = {
   internal_ref: 'Внутрішній номер',
   methodology: 'Методика',
   responsible_person: 'Відповідальна особа',
-};
-const dt = (s: string | null) => (s ? new Date(s).toLocaleString('uk-UA') : '—');
+});
+const versionTitle = (v: Version) => ttl({ title_ua: v.dataset_title_ua ?? '—', title_en: v.dataset_title_en });
+const MAX_LIST = 10; // довший перелік отримує поле пошуку
 
-export function VersionReport({ v }: { v: Version }) {
-  const q = v.quality_report;
+function VersionReport({ v }: { v: Version }) {
   return (
-    <div className="card">
-      <h3>
-        {v.dataset_title_ua}, версія {v.version_no} — {VERSION_STATUS_UK[v.status] ?? v.status}
-      </h3>
-      <p className="hint">
-        Країна {v.country_code}, категорія {v.category_code} · завантажив {v.uploaded_by ?? '—'} {dt(v.created_at)} ·
-        записів {v.records} · SHA-256 <code>{v.file_hash?.slice(0, 16)}…</code>
-      </p>
-      {v.rejection_reason && <p className="error">Причина відхилення: {v.rejection_reason}</p>}
+    <>
+      {/* системну причину «критичні порушення» вже показує звіт нижче; лишаємо причину від DG-офіцера */}
+      {v.rejection_reason && !v.quality_report?.critical_count && <p className="error">{serverText(v.rejection_reason)}</p>}
       {v.diff && (
         <p>
-          Відмінності від версії {v.diff.previous_version_no}: додано {v.diff.added}, змінено {v.diff.changed}, вилучено{' '}
-          {v.diff.removed}.
+          {t('Проти версії {n}: додано {added}, змінено {changed}, вилучено {removed}.', {
+            n: v.diff.previous_version_no,
+            added: v.diff.added,
+            changed: v.diff.changed,
+            removed: v.diff.removed,
+          })}
         </p>
       )}
+      {v.quality_report && <QualityReport q={v.quality_report} versionNo={v.version_no} />}
       {v.source && (
         <>
-          <h4>Першоджерело</h4>
+          <h3>{t('Першоджерело')}</h3>
           <dl className="kv">
             {Object.entries(v.source)
               .filter(([, val]) => val)
-              .map(([k, val]) => (
-                <div key={k} style={{ display: 'contents' }}>
-                  <dt>{SOURCE_UK[k] ?? k}</dt>
-                  <dd>{k === 'url' ? <a href={val!} target="_blank" rel="noreferrer noopener">{val}</a> : val}</dd>
-                </div>
-              ))}
+              .map(([k, val]) => [
+                <dt key={k}>{SOURCE_UK[k] ?? k}</dt>,
+                <dd key={`${k}-v`}>
+                  {k === 'url' ? (
+                    <a href={val!} target="_blank" rel="noreferrer noopener">
+                      {val}
+                    </a>
+                  ) : k === 'document_date' ? (
+                    fmtDay(val)
+                  ) : (
+                    val
+                  )}
+                </dd>,
+              ])}
           </dl>
         </>
       )}
-      {q && (
-        <>
-          <h4>
-            DQ-звіт: оцінка {q.score} · критичних {q.critical_count} · попереджень {q.warning_count}
-            {q.warnings_confirmed_at && ` (підтверджено ${dt(q.warnings_confirmed_at)})`}
-          </h4>
-          {q.issues.length > 0 && (
-            <table>
-              <thead>
-                <tr>
-                  <th>Правило</th>
-                  <th>Рівень</th>
-                  <th>Запис</th>
-                  <th>Опис</th>
-                </tr>
-              </thead>
-              <tbody>
-                {q.issues.map((i, n) => (
-                  <tr key={n}>
-                    <td>{i.rule_code}</td>
-                    <td className={i.severity === 'CRITICAL' ? 'error' : 'warn'}>
-                      {i.severity === 'CRITICAL' ? 'критичне' : 'попередження'}
-                    </td>
-                    <td>{i.record_ref}</td>
-                    <td>{i.message}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </>
-      )}
-    </div>
+      <p className="hint">
+        {v.country_code} × {v.category_code} · {t('записів: {n}', { n: v.records })} · {v.uploaded_by ?? '—'}, {fmtTime(v.created_at)} · SHA-256{' '}
+        <code title={v.file_hash ?? undefined}>{v.file_hash?.slice(0, 16)}…</code>
+      </p>
+    </>
   );
 }
 
+// ------------------------------------------------------------------------------------------------ набори постачальника (UC-12)
 export function ProviderPage() {
   const qc = useQueryClient();
+  const [params, setParams] = useSearchParams(); // ?version=… — також посилання зі сповіщення (FR-29)
   const datasets = useQuery({ queryKey: ['provider-datasets'], queryFn: () => api<ProviderDataset[]>('/provider/datasets') });
-  const categories = useQuery({ queryKey: ['categories'], queryFn: () => api<Category[]>('/categories') });
-  const [target, setTarget] = useState('');
-  const [result, setResult] = useState<Version | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [upload, setUpload] = useState<'new' | string | null>(null); // відкрите вікно
+  const [draft, setDraft] = useState<'new' | string | null>(null); // форма, що лишається після випадкового закриття
+  const openUpload = (x: 'new' | string) => {
+    setUpload(x);
+    setDraft(x);
+  };
+  const [find, setFind] = useState('');
   const [comment, setComment] = useState('');
+  const [error, setError] = useState<string | null>(null);
 
-  // посилання зі сповіщення: /provider?version=… відкриває звіт версії (FR-29)
-  const [params] = useSearchParams();
-  const linkedVersion = params.get('version');
-  useEffect(() => {
-    if (linkedVersion) void openVersion(linkedVersion);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkedVersion]);
-
-  // Відкрити будь-яку версію: DQ-звіт, причина відхилення; для карантину — підтвердження попереджень пізніше
-  async function openVersion(id: string) {
+  // спершу ті, що чекають на постачальника, далі — новіші
+  const waits = (d: ProviderDataset) => Number(d.versions[0]?.status === 'QUARANTINE');
+  const all = [...(datasets.data ?? [])].reverse().sort((a, b) => waits(b) - waits(a));
+  const linked = params.get('version');
+  const current = all.find((d) => d.versions.some((v) => v.id === linked)) ?? all.find((d) => d.versions.length) ?? all[0];
+  const versionId = current?.versions.find((v) => v.id === linked)?.id ?? current?.versions[0]?.id;
+  const version = useQuery({
+    queryKey: ['version', versionId],
+    queryFn: () => api<Version>(`/dataset-versions/${versionId}`),
+    enabled: Boolean(versionId),
+  });
+  const pick = (id?: string) => {
     setError(null);
-    try {
-      setResult(await api<Version>(`/dataset-versions/${id}`));
-      setTimeout(() => document.getElementById('version-report')?.scrollIntoView({ behavior: 'smooth' }), 0);
-    } catch (err) {
-      setError(errorText(err));
-    }
-  }
-
-  async function submit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    setError(null);
-    setResult(null);
-    const form = new FormData(e.currentTarget);
-    if (target) {
-      form.set('dataset_id', target);
-      form.delete('title_ua');
-      form.delete('title_en');
-    }
-    for (const [k, v] of [...form.entries()]) if (v === '') form.delete(k);
-    setBusy(true);
-    try {
-      setResult(await api<Version>('/provider/uploads', { method: 'POST', body: form }));
-      void qc.invalidateQueries({ queryKey: ['provider-datasets'] });
-    } catch (err) {
-      setError(
-        err instanceof ApiError && err.code === 'SOURCE_REQUIRED'
-          ? 'Зазначте першоджерело: назву документа, методику, відповідальну особу й номер з датою, посилання або внутрішній реєстраційний номер.'
-          : err instanceof ApiError && err.code === 'DUPLICATE_FILE'
-            ? 'Цей файл уже завантажували (той самий SHA-256).'
-            : errorText(err),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
+    setComment('');
+    setParams(id ? { version: id } : {}, { replace: true });
+  };
   const confirm = useMutation({
     mutationFn: (id: string) => post<Version>(`/dataset-versions/${id}/confirm-warnings`, { comment }),
     onSuccess: (v) => {
-      setResult(v);
+      qc.setQueryData(['version', v.id], v);
+      pick(v.id); // список пересортується — лишаємося на цьому наборі
       void qc.invalidateQueries({ queryKey: ['provider-datasets'] });
     },
     onError: (err) => setError(errorText(err)),
   });
 
+  const shown = all.filter((d) => ttl(d).toLowerCase().includes(find.trim().toLowerCase()));
+  const v = version.data;
+  const target = draft && draft !== 'new' ? (all.find((d) => d.id === draft) ?? null) : null;
+
   return (
     <section>
-      <h1>Мої набори даних</h1>
-      {datasets.data?.length === 0 && <p>Наборів ще немає.</p>}
-      {datasets.data && datasets.data.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>Набір</th>
-              <th>Категорія</th>
-              <th>Версії</th>
-            </tr>
-          </thead>
-          <tbody>
-            {datasets.data.map((d) => (
-              <tr key={d.id}>
-                <td>{d.title_ua}</td>
-                <td>{d.category_code}</td>
-                <td>
-                  {d.versions.map((v) => (
-                    <div key={v.id}>
-                      <button type="button" className="link" onClick={() => void openVersion(v.id)}>
-                        v{v.version_no}: {VERSION_STATUS_UK[v.status] ?? v.status}
-                      </button>
-                    </div>
-                  ))}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-
-      <h2>Завантажити набір</h2>
-      <p className="hint">
-        Файл CSV (UTF-8) або JSON до 5 МБ лише за шаблоном:{' '}
-        <button type="button" onClick={() => void blobFetch('/templates/upload.csv')}>
-          шаблон CSV
-        </button>{' '}
-        ·{' '}
-        <a href="/api/templates/upload.schema.json" target="_blank" rel="noreferrer">
-          JSON Schema
-        </a>
-        . Країна — країна вашої організації. Усі закриті набори демо-платформи позначаються як синтетичні.
-      </p>
-      <form className="form" onSubmit={submit}>
-        <label>
-          Набір
-          <select value={target} onChange={(e) => setTarget(e.target.value)}>
-            <option value="">новий набір</option>
-            {datasets.data?.map((d) => (
-              <option key={d.id} value={d.id}>
-                нова версія: {d.title_ua}
-              </option>
-            ))}
-          </select>
-        </label>
-        {!target && (
-          <>
-            <label>
-              Категорія
-              <select name="category_code" required defaultValue="">
-                <option value="" disabled>
-                  — оберіть —
-                </option>
-                {categories.data?.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.name_ua}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Назва (UA)
-              <input name="title_ua" required maxLength={300} />
-            </label>
-            <label>
-              Назва (EN)
-              <input name="title_en" required maxLength={300} />
-            </label>
-          </>
-        )}
-        {target && <input type="hidden" name="category_code" value="-" />}
-        <label>
-          Файл
-          <input name="file" type="file" accept=".csv,.json" required />
-        </label>
-        <fieldset>
-          <legend>Першоджерело (обов'язково)</legend>
-          <label>
-            Назва документа
-            <input name="source_document_title" required maxLength={300} />
-          </label>
-          <label>
-            Номер документа
-            <input name="source_document_number" maxLength={100} />
-          </label>
-          <label>
-            Дата документа
-            <input name="source_document_date" type="date" />
-          </label>
-          <label>
-            Посилання (https://…)
-            <input name="source_url" type="url" maxLength={500} />
-          </label>
-          <label>
-            Внутрішній реєстраційний номер
-            <input name="source_internal_ref" maxLength={200} />
-          </label>
-          <label>
-            Методика
-            <textarea name="source_methodology" required rows={2} />
-          </label>
-          <label>
-            Відповідальна особа
-            <input name="source_responsible_person" required maxLength={200} />
-          </label>
-          <p className="hint">Потрібен хоча б один ідентифікатор: номер і дата, посилання або внутрішній номер.</p>
-        </fieldset>
-        {error && <p className="error">{error}</p>}
-        <button type="submit" disabled={busy}>
-          {busy ? 'Перевірка файлу…' : 'Завантажити й перевірити'}
+      <div className="page-head">
+        <h1>{t('Мої набори')}</h1>
+        <button type="button" className="primary" onClick={() => openUpload('new')}>
+          {t('Завантажити набір')}
         </button>
-      </form>
-
-      {result && (
-        <div id="version-report">
-          <VersionReport v={result} />
-          {result.status === 'QUARANTINE' && (
-            <div className="card">
-              <p>Є лише попередження. Перегляньте їх і підтвердьте з коментарем — тоді набір піде на перевірку DG-офіцеру.</p>
-              <textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Коментар (≥ 5 символів)" />
-              <p>
-                <button disabled={comment.trim().length < 5 || confirm.isPending} onClick={() => confirm.mutate(result.id)}>
-                  Підтвердити попередження
-                </button>
-              </p>
+      </div>
+      {datasets.isLoading && <p>{t('Завантаження…')}</p>}
+      {datasets.error && <p className="error">{errorText(datasets.error)}</p>}
+      {datasets.data?.length === 0 && <p className="empty">{t('Наборів ще немає.')}</p>}
+      {current && (
+        <div className="split">
+          <div>
+            {all.length > MAX_LIST && (
+              <input
+                type="search"
+                className="find"
+                value={find}
+                placeholder={t('Знайти набір')}
+                aria-label={t('Знайти набір')}
+                onChange={(e) => setFind(e.target.value)}
+              />
+            )}
+            <ul className="picker tall">
+              {shown.map((d) => (
+                <li key={d.id}>
+                  <button type="button" aria-pressed={d.id === current.id} onClick={() => pick(d.versions[0]?.id)}>
+                    <span>
+                      {ttl(d)}
+                      {d.versions[0] && (
+                        <small className={statusClass(d.versions[0].status)}>
+                          {VERSION_STATUS_UK[d.versions[0].status] ?? d.versions[0].status}
+                        </small>
+                      )}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div>
+            <div className="page-head">
+              <h2>{ttl(current)}</h2>
+              <button type="button" onClick={() => openUpload(current.id)}>
+                {t('Нова версія')}
+              </button>
             </div>
-          )}
+            {v?.is_synthetic && <p className="synthetic">{t('СИНТЕТИЧНІ ДАНІ')}</p>}
+            {current.versions.length > 1 && (
+              <div className="seg page-seg" role="group" aria-label={t('Версії')}>
+                {current.versions.map((x) => (
+                  <button key={x.id} type="button" aria-pressed={x.id === versionId} onClick={() => pick(x.id)}>
+                    {t('версія {n}', { n: x.version_no })}
+                  </button>
+                ))}
+              </div>
+            )}
+            {version.error && <p className="error">{errorText(version.error)}</p>}
+            {v && (
+              <>
+                <p className={statusClass(v.status)}>{VERSION_STATUS_UK[v.status] ?? v.status}</p>
+                {v.status === 'QUARANTINE' && (
+                  <div className="decide">
+                    <label>
+                      {t('Чому значення правильні? Після підтвердження набір піде DG-офіцеру.')}
+                      <textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value)} />
+                    </label>
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={comment.trim().length < 5 || confirm.isPending}
+                      onClick={() => confirm.mutate(v.id)}
+                    >
+                      {t('Підтвердити попередження')}
+                    </button>
+                    {error && <p className="error">{error}</p>}
+                  </div>
+                )}
+                <VersionReport v={v} />
+              </>
+            )}
+          </div>
         </div>
       )}
+      <Sheet
+        title={target ? t('Нова версія: {name}', { name: ttl(target) }) : t('Новий набір')}
+        open={upload !== null}
+        onClose={() => setUpload(null)}
+        keep={draft !== null}
+      >
+        <UploadForm<Version>
+          key={draft}
+          target={target}
+          onDone={(x) => {
+            setUpload(null);
+            setDraft(null);
+            qc.setQueryData(['version', x.id], x);
+            void qc.invalidateQueries({ queryKey: ['provider-datasets'] }).then(() => pick(x.id));
+          }}
+        />
+      </Sheet>
     </section>
   );
 }
 
+// ------------------------------------------------------------------------------------------------ перевірка (UC-13)
 export function DgReviewPage() {
   const qc = useQueryClient();
   const queue = useQuery({ queryKey: ['dg-queue'], queryFn: () => api<Version[]>('/dg/review-queue') });
   const [selected, setSelected] = useState<string | null>(null);
+  const items = queue.data ?? [];
+  const id = items.find((x) => x.id === selected)?.id ?? items[0]?.id;
   const detail = useQuery({
-    queryKey: ['version', selected],
-    queryFn: () => api<Version>(`/dataset-versions/${selected}`),
-    enabled: Boolean(selected),
+    queryKey: ['version', id],
+    queryFn: () => api<Version>(`/dataset-versions/${id}`),
+    enabled: Boolean(id),
   });
+  const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const reset = () => {
+    setRejecting(false);
+    setReason('');
+    setError(null);
+  };
 
   const act = useMutation({
-    mutationFn: ({ path, body }: { path: string; body?: unknown }) => post<Version>(`/dataset-versions/${selected}/${path}`, body),
+    mutationFn: ({ path, body }: { path: string; body?: unknown }) => post<Version>(`/dataset-versions/${id}/${path}`, body),
     onSuccess: (v) => {
-      setDone(`${v.dataset_title_ua}, версія ${v.version_no}: ${VERSION_STATUS_UK[v.status] ?? v.status}.`);
+      setDone(`${versionTitle(v)}, ${t('версія {n}', { n: v.version_no })}: ${VERSION_STATUS_UK[v.status] ?? v.status}.`);
       setSelected(null);
-      setReason('');
+      reset();
       void qc.invalidateQueries({ queryKey: ['dg-queue'] });
     },
     onError: (err) => setError(errorText(err)),
   });
+  const v = detail.data;
 
   return (
     <section>
-      <h1>Набори на перевірку</h1>
-      {done && <p className="ok">{done}</p>}
-      {queue.data?.length === 0 && <p>Черга порожня.</p>}
-      {queue.data && queue.data.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>Надійшло</th>
-              <th>Набір</th>
-              <th>Країна</th>
-              <th>Записів</th>
-              <th>Постачальник</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {queue.data.map((v) => (
-              <tr key={v.id} className={v.id === selected ? 'selected' : undefined}>
-                <td>{dt(v.created_at)}</td>
-                <td>
-                  {v.dataset_title_ua}, v{v.version_no}
-                </td>
-                <td>{v.country_code}</td>
-                <td>{v.records}</td>
-                <td>{v.uploaded_by}</td>
-                <td>
-                  <button
-                    onClick={() => {
-                      setSelected(v.id);
-                      setError(null);
-                      setDone(null);
-                    }}
-                  >
-                    Перевірити
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <h1>{t('Перевірка наборів')}</h1>
+      {done && (
+        <p className="ok" role="status">
+          {done}
+        </p>
       )}
-      {detail.data && (
-        <>
-          <VersionReport v={detail.data} />
-          <div className="card">
-            <p>Перевірте першоджерело (документ, методику, відповідальну особу) і DQ-звіт.</p>
-            <button onClick={() => act.mutate({ path: 'publish' })} disabled={act.isPending}>
-              Підтвердити й опублікувати
-            </button>
-            <p>
-              <textarea rows={2} placeholder="Причина відхилення (≥ 5 символів)" value={reason} onChange={(e) => setReason(e.target.value)} />
-            </p>
-            <button
-              className="danger"
-              disabled={reason.trim().length < 5 || act.isPending}
-              onClick={() => act.mutate({ path: 'reject', body: { reason: reason.trim() } })}
-            >
-              Відхилити
-            </button>
-            {error && <p className="error">{error}</p>}
+      {queue.isLoading && <p>{t('Завантаження…')}</p>}
+      {queue.error && <p className="error">{errorText(queue.error)}</p>}
+      {queue.data?.length === 0 && <p className="empty">{t('Черга порожня.')}</p>}
+      {id && (
+        <div className="split">
+          <ul className="picker tall">
+            {items.map((x) => (
+              <li key={x.id}>
+                <button
+                  type="button"
+                  aria-pressed={x.id === id}
+                  onClick={() => {
+                    setSelected(x.id);
+                    setDone(null);
+                    reset();
+                  }}
+                >
+                  <span>
+                    {versionTitle(x)}
+                    <small>
+                      {t('версія {n}', { n: x.version_no })} · {x.country_code} · {fmtDay(x.created_at)}
+                    </small>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div>
+            {detail.error && <p className="error">{errorText(detail.error)}</p>}
+            {v && (
+              <>
+                <h2>
+                  {versionTitle(v)}, {t('версія {n}', { n: v.version_no })}
+                </h2>
+                {v.is_synthetic && <p className="synthetic">{t('СИНТЕТИЧНІ ДАНІ')}</p>}
+                <VersionReport v={v} />
+                <div className="decide bar">
+                  {rejecting ? (
+                    <>
+                      <label>
+                        {t('Причина відхилення (≥ 5 символів)')}
+                        <textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} />
+                      </label>
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={reason.trim().length < 5 || act.isPending}
+                        onClick={() => act.mutate({ path: 'reject', body: { reason: reason.trim() } })}
+                      >
+                        {t('Відхилити')}
+                      </button>{' '}
+                      <button type="button" onClick={reset}>
+                        {t('Не відхиляти')}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button type="button" className="primary" disabled={act.isPending} onClick={() => act.mutate({ path: 'publish' })}>
+                        {t('Першоджерело перевірено — опублікувати')}
+                      </button>{' '}
+                      <button type="button" className="danger" onClick={() => setRejecting(true)}>
+                        {t('Відхилити…')}
+                      </button>
+                    </>
+                  )}
+                  {error && <p className="error">{error}</p>}
+                </div>
+              </>
+            )}
           </div>
-        </>
+        </div>
       )}
     </section>
   );

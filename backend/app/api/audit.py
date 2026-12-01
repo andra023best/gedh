@@ -21,10 +21,10 @@ from sqlalchemy import Select, String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.data import csv_safe
-from app.core import audit
+from app.core import audit, integrity
 from app.core.deps import current_user, get_db, request_id
 from app.core.errors import ApiError
-from app.models.audit import GENESIS_HASH, AuditEvent
+from app.models.audit import GENESIS_HASH, AuditEvent, AuditIntegrity
 from app.models.datasets import Dataset, DatasetVersion, RestrictedDataset
 from app.models.enums import AccountStatus, AuditAction, AuditResult, Role
 from app.models.exchange import AccessGrant, AccessRequest, DataSharingAgreement
@@ -239,6 +239,17 @@ def log_view(
     db.commit()
 
 
+def integrity_out(s: AuditIntegrity) -> dict:
+    return {
+        "ok": s.ok,
+        "problem": s.problem,
+        "first_broken_seq": s.first_broken_seq,
+        "checked": s.checked,
+        "last_seq": s.last_seq,
+        "checked_at": s.checked_at,
+    }
+
+
 @router.get("/events")
 def list_events(
     request: Request,
@@ -261,6 +272,7 @@ def list_events(
     result = {
         "items": [out(e, users, orgs) for e in items],
         "next_before_seq": items[-1].seq if more else None,
+        "integrity": integrity_out(integrity.state(db)),
     }
     log_view(db, request, user, "events", {"filters": f.summary(actor_id), "returned": len(items)})
     return result
@@ -286,22 +298,27 @@ def get_event(
 
 
 @router.get("/integrity")
-def integrity(request: Request, user: User = Depends(dg_officer), db: Session = Depends(get_db)) -> dict:
-    """UC-15 AC1 (FR-32): перерахувати весь ланцюжок; «цілісність підтверджено» або перший зламаний запис."""
-    started = datetime.now(UTC)
+def verify_integrity(
+    request: Request, user: User = Depends(dg_officer), db: Session = Depends(get_db)
+) -> dict:
+    """UC-15 AC1 (FR-32): перерахувати весь ланцюжок зараз — незалежно від автоматичної перевірки (S-52).
+
+    Хеші рахує застосунок (`verify_chain`), а не база: два різні способи мають дати той самий результат.
+    """
     broken = audit.verify_chain(db)
-    checked = db.scalar(select(func.count()).select_from(AuditEvent)) or 0
+    db.rollback()
+    r = integrity.run_check("manual")  # збережений стан, зупинка операцій і сповіщення — ті самі
+    state = integrity_out(integrity.state(db))
+    if broken is not None and r.ok:  # застосунок бачить те, чого не бачить база
+        state |= {"ok": False, "problem": "CHAIN", "first_broken_seq": broken}
     last = db.scalar(select(AuditEvent).order_by(AuditEvent.seq.desc()).limit(1))
-    result = {
-        "ok": broken is None,
-        "checked": checked,
-        "first_broken_seq": broken,
-        "last_seq": last.seq if last else 0,
-        "last_hash": last.hash if last else GENESIS_HASH,
-        "checked_at": started,
-    }
+    result = state | {"last_hash": last.hash if last else GENESIS_HASH}
     log_view(
-        db, request, user, "integrity", {"ok": broken is None, "checked": checked, "first_broken_seq": broken}
+        db,
+        request,
+        user,
+        "integrity",
+        {k: result[k] for k in ("ok", "checked", "first_broken_seq")},
     )
     return result
 

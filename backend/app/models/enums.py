@@ -18,6 +18,7 @@ class AccountStatus(StrEnum):
     REJECTED = "REJECTED"
     DEACTIVATED = "DEACTIVATED"
     ANONYMIZED = "ANONYMIZED"
+    BLOCKED = "BLOCKED"  # S-59: заблокував адміністратор, можна повернути
 
 
 class AccountType(StrEnum):
@@ -147,6 +148,12 @@ class AuditResult(StrEnum):
     SUCCESS = "SUCCESS"
     DENIED = "DENIED"
     ERROR = "ERROR"
+
+
+class Priority(StrEnum):
+    INFO = "INFO"  # до відома
+    ATTENTION = "ATTENTION"  # чекає дії людини
+    CRITICAL = "CRITICAL"  # збій чи загроза
 
 
 class AuditAction(StrEnum):

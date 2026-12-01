@@ -1,5 +1,6 @@
 """Реєстрація, підтвердження e-mail, вхід, оновлення сесії (UC-01, UC-02 AC1, UC-03; FR-01, FR-02, FR-05)."""
 
+import json
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -10,9 +11,9 @@ from pydantic import BaseModel
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from app.api import files
+from app.api import files, organizations
 from app.api.serializers import user_brief
-from app.core import audit, consent, mail, ratelimit, security
+from app.core import antibot, audit, consent, device, mail, nickname, notifier, ratelimit, security
 from app.core.config import get_settings
 from app.core.deps import get_db, request_id
 from app.core.errors import ApiError
@@ -23,13 +24,13 @@ from app.models.enums import (
     AuditAction,
     AuditResult,
     ConsentAction,
+    Priority,
     ReviewStatus,
     Role,
-    VerificationStatus,
 )
-from app.models.identity import ConsentRecord, Organization, RegistrationRequest, User
+from app.models.identity import ConsentRecord, RegistrationRequest, User
 from app.models.identity import Session as UserSession
-from app.models.technical import ActionToken
+from app.models.technical import ActionToken, StoredFile
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -50,10 +51,16 @@ def find_user_by_email(db: Session, email: str) -> User | None:
     return db.scalars(select(User).where(func.lower(User.email) == email.lower())).first()
 
 
-def issue_token(db: Session, user: User, kind: str, ttl: timedelta) -> str:
+def issue_token(db: Session, user: User, kind: str, ttl: timedelta, payload: str | None = None) -> str:
     token = security.new_token()
     db.add(
-        ActionToken(user_id=user.id, kind=kind, token_hash=security.token_hash(token), expires_at=now() + ttl)
+        ActionToken(
+            user_id=user.id,
+            kind=kind,
+            token_hash=security.token_hash(token),
+            payload=payload,
+            expires_at=now() + ttl,
+        )
     )
     return token
 
@@ -77,7 +84,7 @@ def verification_mail(user: User, token: str) -> mail.Mail:
     return mail.Mail(
         to=user.email,
         subject="GEDH: підтвердіть e-mail",
-        text=f"Вітаємо, {user.full_name}!\n\n"
+        text=f"Вітаємо, {user.display_name}!\n\n"
         "Щоб завершити реєстрацію, перейдіть за посиланням (дійсне 24 год):\n"
         f"{mail.link('/verify-email', token)}\n\n"
         "Якщо ви не реєструвалися на GEDH, просто проігноруйте лист.",
@@ -96,24 +103,56 @@ def get_consent() -> dict:
 
 
 # ---------------------------------------------------------------------------- реєстрація
+def send_public(db: Session, m: mail.Mail) -> None:
+    """Лист людині, яка не ввійшла: з лімітом на адресу й на добу (S-59), щоб боти не вичерпали квоту."""
+    if antibot.take(m.to):
+        mail.send(m)
+    elif not antibot.quota_left():
+        alert_mail_quota(db)
+
+
+def alert_mail_quota(db: Session) -> None:
+    ref = now().date().isoformat()
+    admins = db.scalars(select(User).where(User.role == Role.ADMIN, User.status == AccountStatus.ACTIVE))
+    notifier.notify(
+        db,
+        [u for u in admins if not notifier.already_sent(db, u.id, "MAIL_QUOTA", ref)],
+        "GEDH: вичерпано добову квоту листів реєстрації",
+        "Реєстрацію призупинено до завтра (UTC). Можлива масова реєстрація ботами.",
+        link="/admin/users",
+        kind="MAIL_QUOTA",
+        ref=ref,
+        priority=Priority.CRITICAL,
+    )
+
+
 @router.post("/register", status_code=202)
 async def register(
     request: Request,
-    full_name: Annotated[str, Form(min_length=2, max_length=200)],
+    nick: Annotated[str, Form(alias="nickname", max_length=60)],
     email: Annotated[str, Form(max_length=254)],
     password: Annotated[str, Form(max_length=128)],
     country_code: Annotated[str, Form()],
     account_type: Annotated[AccountType, Form()],
-    purpose: Annotated[str, Form(min_length=10, max_length=2000)],
     consent_accepted: Annotated[bool, Form()],
     consent_text_version: Annotated[str, Form()],
+    full_name: Annotated[str | None, Form(max_length=200)] = None,
+    purpose: Annotated[str | None, Form(max_length=2000)] = None,
     organization_id: Annotated[uuid.UUID | None, Form()] = None,
     organization_name: Annotated[str | None, Form(max_length=200)] = None,
     position: Annotated[str | None, Form(max_length=200)] = None,
     verification_document: Annotated[UploadFile | None, File()] = None,
+    website: Annotated[str, Form(max_length=200)] = "",  # пастка для ботів: людина цього поля не бачить
     db: Session = Depends(get_db),
 ) -> dict:
+    """UC-01 (S-59): особистий запис — без адміністратора; заявка організації розглядається окремо.
+
+    До підтвердження e-mail нічого не пишеться в журнал і немає запису згоди: її версія, час і IP чекають
+    у токені.
+    Непідтверджену реєстрацію стирає щоденна задача (через 24 год).
+    """
     ratelimit.check(request, "register")
+    ratelimit.check(request, "register_day")
     if not consent_accepted:
         raise ApiError(400, "CONSENT_REQUIRED")  # UC-01 EX2
     if consent_text_version != consent.CURRENT_VERSION:
@@ -121,85 +160,68 @@ async def register(
     email = email.strip()
     if not EMAIL_RE.match(email):
         raise ApiError(422, "INVALID_EMAIL")
+    if antibot.is_disposable(email):
+        raise ApiError(422, "EMAIL_DISPOSABLE")
     if not ISO3_RE.match(country_code):
         raise ApiError(422, "INVALID_COUNTRY_CODE")
     if problems := security.password_problems(password):
         raise ApiError(422, "WEAK_PASSWORD", problems=problems)
+    if website:
+        return ACCEPTED  # бот: та сама відповідь, але нічого не створено
 
-    organization = None
-    document = await files.read_document(verification_document) if verification_document else None
-    if account_type == AccountType.ORGANIZATION_MEMBER:
-        if organization_id:
-            organization = db.get(Organization, organization_id)
-            if organization is None or organization.status != VerificationStatus.VERIFIED:
-                raise ApiError(422, "ORGANIZATION_NOT_FOUND")
-        elif not (organization_name and organization_name.strip()):
-            raise ApiError(422, "ORGANIZATION_REQUIRED")
-        domain_ok = bool(
-            organization
-            and organization.email_domain
-            and email.lower().endswith("@" + organization.email_domain)
+    member = account_type == AccountType.ORGANIZATION_MEMBER
+    document = await files.read_document(verification_document) if member and verification_document else None
+    organization = (
+        organizations.validate(
+            db, email, full_name, organization_id, organization_name, purpose, document is not None
         )
-        if not domain_ok and document is None:
-            raise ApiError(422, "VERIFICATION_DOCUMENT_REQUIRED")  # UC-01 AC1
+        if member
+        else None
+    )
+    if not antibot.quota_left():
+        alert_mail_quota(db)
+        raise ApiError(503, "REGISTRATION_PAUSED")
 
+    nick = nickname.check(db, nick)
     existing = find_user_by_email(db, email)
     if existing is not None:  # UC-01 EX1: не розкриваємо, що адреса зайнята
-        mail.send(
+        send_public(
+            db,
             mail.Mail(
                 to=existing.email,
                 subject="GEDH: спроба повторної реєстрації",
                 text="Хтось спробував зареєструватися на GEDH з вашою адресою. Якщо це ви й забули пароль, "
                 "скористайтеся відновленням пароля на сторінці входу. Якщо ні — просто проігноруйте лист.",
-            )
+            ),
         )
         return ACCEPTED
 
     user = User(
-        full_name=full_name.strip(),
+        nickname=nick,
+        full_name=(full_name or "").strip() or None,
         email=email,
         password_hash=security.hash_password(password),
-        position=position,
         country_code=country_code,
         role=Role.ANALYST,
         status=AccountStatus.PENDING_EMAIL,
     )
     db.add(user)
     db.flush()
-    db.add(
-        ConsentRecord(
-            user_id=user.id,
-            text_version=consent.CURRENT_VERSION,
-            action=ConsentAction.GIVEN,
-            ip_address=client_ip(request),
+    if member:
+        organizations.save(
+            db,
+            user,
+            organization,
+            organization_name,
+            position,
+            purpose or "",
+            document,
+            delete_after=now() + VERIFY_TTL,
         )
-    )
-    doc_id = (
-        files.store(db, document, owner_id=user.id, purpose="VERIFICATION_DOCUMENT") if document else None
-    )
-    db.add(
-        RegistrationRequest(
-            user_id=user.id,
-            account_type=account_type,
-            purpose=purpose,
-            status=ReviewStatus.PENDING,
-            verification_document_ref=str(doc_id) if doc_id else None,
-            requested_organization_id=organization.id if organization else None,
-            requested_organization_name=None if organization else (organization_name or None),
-        )
-    )
-    token = issue_token(db, user, "VERIFY_EMAIL", VERIFY_TTL)
-    audit.append(
-        db,
-        action=AuditAction.CONSENT_CHANGE,
-        object_type="user",
-        object_id=user.id,
-        request_id=request_id(request),
-        actor_id=user.id,
-        details={"consent": "GIVEN", "text_version": consent.CURRENT_VERSION},
-    )
+    given = {"version": consent.CURRENT_VERSION, "at": now().isoformat(), "ip": client_ip(request)}
+    token = issue_token(db, user, "VERIFY_EMAIL", VERIFY_TTL, payload=json.dumps(given))
     db.commit()
-    mail.send(verification_mail(user, token))
+    send_public(db, verification_mail(user, token))
     return ACCEPTED
 
 
@@ -208,13 +230,47 @@ class TokenBody(BaseModel):
 
 
 @router.post("/verify-email")
-def verify_email(body: TokenBody, db: Session = Depends(get_db)) -> dict:
+def verify_email(body: TokenBody, request: Request, db: Session = Depends(get_db)) -> dict:
+    """Пошту підтверджено — запис одразу чинний (S-59); заявка організації йде в чергу адміністратора."""
     row = take_token(db, body.token, "VERIFY_EMAIL")
     user = db.get(User, row.user_id)
-    if user.status == AccountStatus.PENDING_EMAIL:
-        user.status = AccountStatus.PENDING_REVIEW  # FR-02: лише тепер заявка йде адміністратору
+    rr = db.scalar(select(RegistrationRequest).where(RegistrationRequest.user_id == user.id))
+    activated = user.status == AccountStatus.PENDING_EMAIL
+    if activated:
+        user.status = AccountStatus.ACTIVE
+        given = json.loads(row.payload) if row.payload else {}
+        row.payload = None
+        if given:  # DG-10: доказ згоди — час і IP, коли людина її дала
+            db.add(
+                ConsentRecord(
+                    user_id=user.id,
+                    text_version=given["version"],
+                    action=ConsentAction.GIVEN,
+                    ip_address=given["ip"],
+                    recorded_at=datetime.fromisoformat(given["at"]),
+                )
+            )
+            audit.append(
+                db,
+                action=AuditAction.CONSENT_CHANGE,
+                object_type="user",
+                object_id=user.id,
+                request_id=request_id(request),
+                actor_id=user.id,
+                details={"consent": "GIVEN", "text_version": given["version"]},
+            )
+        if rr is not None and rr.verification_document_ref:  # тепер документ чекає рішення адміністратора
+            doc = db.get(StoredFile, uuid.UUID(rr.verification_document_ref))
+            if doc is not None:
+                doc.delete_after = None
     db.commit()
-    return {"message": "E-mail підтверджено. Заявку передано адміністратору на розгляд."}
+    if activated and rr is not None:
+        organizations.announce(db, user, rr)
+        return {
+            "message": "E-mail підтверджено. Можна входити: відкриті дані вже доступні, "
+            "заявку організації розгляне адміністратор."
+        }
+    return {"message": "E-mail підтверджено. Можна входити."}
 
 
 class EmailBody(BaseModel):
@@ -226,9 +282,15 @@ def resend_verification(body: EmailBody, request: Request, db: Session = Depends
     ratelimit.check(request, "mail")
     user = find_user_by_email(db, body.email.strip())
     if user is not None and user.status == AccountStatus.PENDING_EMAIL:
-        token = issue_token(db, user, "VERIFY_EMAIL", VERIFY_TTL)
+        given = db.scalar(  # згода, дана у формі, переходить у новий токен
+            select(ActionToken.payload)
+            .where(ActionToken.user_id == user.id, ActionToken.kind == "VERIFY_EMAIL")
+            .order_by(ActionToken.created_at.desc())
+            .limit(1)
+        )
+        token = issue_token(db, user, "VERIFY_EMAIL", VERIFY_TTL, payload=given)
         db.commit()
-        mail.send(verification_mail(user, token))
+        send_public(db, verification_mail(user, token))
     return ACCEPTED
 
 
@@ -244,7 +306,8 @@ def password_reset_request(body: EmailBody, request: Request, db: Session = Depe
     if user is not None and user.status == AccountStatus.ACTIVE:
         token = issue_token(db, user, "RESET_PASSWORD", RESET_TTL)
         db.commit()
-        mail.send(
+        send_public(
+            db,
             mail.Mail(
                 to=user.email,
                 subject="GEDH: відновлення пароля",
@@ -252,7 +315,7 @@ def password_reset_request(body: EmailBody, request: Request, db: Session = Depe
                 "Щоб задати новий пароль, перейдіть за посиланням (дійсне 1 год, одноразове):\n"
                 f"{mail.link('/reset-password', token)}\n\n"
                 "Якщо ви цього не робили, просто проігноруйте лист — пароль не зміниться.",
-            )
+            ),
         )
     return ACCEPTED
 
@@ -331,14 +394,19 @@ async def answer_clarification(
 class LoginBody(BaseModel):
     email: str
     password: str
+    device: str | None = None  # назва пристрою для списку входів (S-57)
 
 
-def open_session(db: Session, user: User, response: Response) -> dict:
+def open_session(
+    db: Session, user: User, response: Response, device: str | None, started_at: datetime | None = None
+) -> dict:
     refresh = security.new_token()
     s = UserSession(
         user_id=user.id,
         refresh_token_hash=security.token_hash(refresh),
         expires_at=now() + security.REFRESH_TTL,
+        device=device,
+        started_at=started_at or now(),
     )
     db.add(s)
     db.flush()
@@ -406,7 +474,7 @@ def login(body: LoginBody, request: Request, response: Response, db: Session = D
         raise ApiError(403, "ACCOUNT_NOT_ACTIVE", status=user.status.value)
     user.failed_login_count = 0
     user.locked_until = None
-    result = open_session(db, user, response)
+    result = open_session(db, user, response, device.label(body.device, request.headers.get("user-agent")))
     audit.append(
         db,
         action=AuditAction.LOGIN,
@@ -452,7 +520,9 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
     if user.status != AccountStatus.ACTIVE:
         raise ApiError(401, "ACCOUNT_NOT_ACTIVE", status=user.status.value)
     s.revoked_at = now()  # ротація: старий токен оновлення більше не діє
-    result = open_session(db, user, response)
+    result = open_session(
+        db, user, response, s.device, s.started_at
+    )  # той самий пристрій і час першого входу
     db.commit()
     return result
 

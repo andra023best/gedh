@@ -45,6 +45,24 @@ const UK: Record<string, string> = localized<Record<string, string>>({
   INVALID_RANGES: 'Діапазони суперечать один одному: типовий має лежати в межах можливого.',
   ALREADY_EXISTS: 'Запис із таким кодом уже є.',
   API_KEY_LIMIT: 'Уже є 3 чинні ключі — спершу відкличте непотрібний.',
+  AUDIT_CHAIN_BROKEN:
+    'Операцію зупинено: журнал аудиту не пройшов перевірку цілісності. DG-офіцера повідомлено.',
+  AUDIT_TAMPER_BLOCKED: 'Журнал аудиту не можна змінити. Спробу записано.',
+  CATEGORY_HAS_DATA: 'У категорії є набори чи заявки — видалити її не можна.',
+  PASSWORD_SAME: 'Новий пароль збігається з поточним.',
+  EMAIL_SAME: 'Це ваша поточна адреса.',
+  EMAIL_DOMAIN_REQUIRED: 'Вашу належність до організації підтверджено її доменом, тож нова адреса має бути на ньому ж.',
+  EMAIL_MISMATCH: 'Введена адреса не збігається з вашою.',
+  EMAIL_TAKEN: 'Цю адресу вже використовує інший обліковий запис.',
+  LAST_OF_ROLE: 'Ви останній із цією роллю. Спершу призначте наступника, інакше платформа лишиться без контролю.',
+  INVALID_ENCODING: 'Текст полів має бути в кодуванні UTF-8.',
+  NICKNAME_INVALID: 'Нікнейм: 3–30 знаків, літери, цифри, крапка, дефіс чи підкреслення. Службові слова не підходять.',
+  NICKNAME_TAKEN: 'Цей нікнейм уже зайнятий.',
+  FULL_NAME_REQUIRED: 'Вкажіть ПІБ: за ним перевіряють належність до організації.',
+  EMAIL_DISPOSABLE: 'Одноразові адреси не підходять: сповіщення мають доходити до вас.',
+  REGISTRATION_PAUSED: 'Реєстрацію тимчасово призупинено. Спробуйте завтра.',
+  PURPOSE_REQUIRED: 'Опишіть, навіщо організації доступ (щонайменше 10 символів).',
+  STAFF_PROTECTED: 'Адміністратора й DG-офіцера заблокувати не можна.',
   API_KEY_INVALID: 'API-ключ недійсний або відкликаний.',
 });
 
@@ -53,6 +71,7 @@ export const STATUS_UK: Record<string, string> = localized<Record<string, string
   PENDING_REVIEW: 'очікує розгляду адміністратором',
   ACTIVE: 'активний',
   REJECTED: 'відхилено',
+  BLOCKED: 'заблокований',
   DEACTIVATED: 'деактивовано',
   ANONYMIZED: 'анонімізовано',
   PENDING: 'на розгляді',
@@ -67,6 +86,12 @@ export const ROLE_UK: Record<string, string> = localized<Record<string, string>>
   ADMIN: 'Адміністратор',
   DG_OFFICER: 'DG-офіцер',
 });
+
+/** Текст помилки разом із поясненням сервера (наприклад, що саме не так у розкладі). */
+export function errorWithReason(err: unknown): string {
+  const reason = err instanceof ApiError && typeof err.body.reason === 'string' ? ` ${err.body.reason}` : '';
+  return errorText(err) + reason;
+}
 
 export function errorText(err: unknown): string {
   if (err instanceof ApiError) {

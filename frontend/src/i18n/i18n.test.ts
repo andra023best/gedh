@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { initialLang, translate } from './index';
 import { EN } from './en';
 import { EN_SERVER } from './enServer';
-import { shortestTurn } from '../lib/world';
+import { shortestTurn, zoomFor } from '../lib/world';
 
 const CYR = /[А-Яа-яІіЇїЄєҐґ]/;
 const FILES = import.meta.glob<string>(['../**/*.{ts,tsx}', '!../**/*.test.ts', '!./en.ts', '!./enServer.ts'], {
@@ -11,18 +11,6 @@ const FILES = import.meta.glob<string>(['../**/*.{ts,tsx}', '!../**/*.test.ts', 
   import: 'default',
   eager: true,
 });
-// Сторінки, які ще не перекладено; список має спорожніти до кінця етапу дизайну
-const NOT_YET = [
-  'AdminConfigPages.tsx',
-  'AdminRegistrationsPage.tsx',
-  'AuditPage.tsx',
-  'DatasetPages.tsx',
-  'NotificationsPage.tsx',
-  'ProfilePage.tsx',
-  'SystemPage.tsx',
-  'auditLabels.ts',
-];
-
 const stripComments = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
 const LITERAL = /'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"/g;
 const literals = (s: string) =>
@@ -32,7 +20,6 @@ const literals = (s: string) =>
 
 describe('переклад', () => {
   const texts = Object.entries(FILES)
-    .filter(([f]) => !NOT_YET.some((n) => f.endsWith(n)))
     .map(([f, s]) => [f, stripComments(s)] as const);
 
   it('файли знайдено', () => expect(texts.length).toBeGreaterThan(15));
@@ -84,4 +71,12 @@ it('глобус повертається найкоротшим шляхом', 
   expect(shortestTurn(170, -170)).toBe(20);
   expect(shortestTurn(-170, 170)).toBe(-20);
   expect(shortestTurn(10, 370)).toBe(0);
+});
+
+describe('наближення глобуса', () => {
+  it('велика країна — менше, мала — більше, але в межах', () => {
+    expect(zoomFor(0.7)).toBe(1); // Китай, США
+    expect(zoomFor(0.02)).toBe(2.6); // Нідерланди
+    expect(zoomFor(0.2)).toBeGreaterThan(zoomFor(0.4));
+  });
 });

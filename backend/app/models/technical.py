@@ -3,7 +3,7 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Date, ForeignKey, Integer, LargeBinary, String, Text
+from sqlalchemy import CheckConstraint, Date, ForeignKey, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, created_at, tz, uuid_pk
@@ -68,11 +68,13 @@ class Notification(Base):
     """
 
     __tablename__ = "notifications"
+    __table_args__ = (CheckConstraint("priority IN ('INFO', 'ATTENTION', 'CRITICAL')", name="priority"),)
 
     id: Mapped[uuid.UUID] = uuid_pk()
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(40))
     ref: Mapped[str | None] = mapped_column(String(64))
+    priority: Mapped[str] = mapped_column(String(10), server_default="INFO")  # enums.Priority (S-57)
     title: Mapped[str] = mapped_column(String(200))
     text: Mapped[str] = mapped_column(Text)
     link: Mapped[str | None] = mapped_column(String(300))

@@ -3,11 +3,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { byName, fmtDay as d, localized, nm, t, ttl } from '../i18n';
+import { DateRange } from '../components/DatePicker';
 import { useAuth } from '../lib/authContext';
 import { GRANT_STATUS_UK, REQUEST_STATUS_UK, statusClass } from '../lib/datasetStatus';
+import type { Range } from '../lib/dates';
 import { blobFetch } from '../lib/download';
 import { errorText } from '../lib/messages';
 import { api, ApiError, post } from '../lib/session';
+import Select from '../components/Select';
 
 type Period = { start: string | null; end: string | null };
 type Decision = {
@@ -103,6 +106,7 @@ function NewRequestForm({ onCreated }: { onCreated: (r: Req) => void }) {
   const countries = useQuery({ queryKey: ['countries'], queryFn: () => api<Named[]>('/countries') });
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => api<Named[]>('/categories') });
   const [error, setError] = useState<string | null>(null);
+  const [period, setPeriod] = useState<Partial<Range>>({});
   // S-42: набори обраної «країна × категорія» — заявник обирає конкретний
   const [combo, setCombo] = useState({ country: params.get('country') ?? '', category: params.get('category') ?? '' });
   const candidates = useQuery({
@@ -117,7 +121,8 @@ function NewRequestForm({ onCreated }: { onCreated: (r: Req) => void }) {
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
-    const f = new FormData(e.currentTarget);
+    const form = e.currentTarget; // після await подія вже порожня
+    const f = new FormData(form);
     try {
       const r = await post<Req>('/access-requests', {
         country_code: f.get('country_code'),
@@ -129,7 +134,9 @@ function NewRequestForm({ onCreated }: { onCreated: (r: Req) => void }) {
         responsible_person: f.get('responsible_person'),
         dataset_id: f.get('dataset_id') || null,
       });
-      e.currentTarget?.reset();
+      form.reset();
+      setPeriod({});
+      setCombo({ country: '', category: '' });
       onCreated(r);
     } catch (err) {
       const codes: Record<string, string> = {
@@ -150,7 +157,7 @@ function NewRequestForm({ onCreated }: { onCreated: (r: Req) => void }) {
     <form className="form card" onSubmit={submit}>
       <h2>{t('Нова заявка на закриті дані')}</h2>
       <div className="form-grid">
-      <label>{t('Країна')}<select
+      <label>{t('Країна')}<Select
           name="country_code"
           required
           defaultValue={params.get('country') ?? ''}
@@ -165,9 +172,9 @@ function NewRequestForm({ onCreated }: { onCreated: (r: Req) => void }) {
                 {nm(c)}
               </option>
             ))}
-        </select>
+        </Select>
       </label>
-      <label>{t('Категорія даних')}<select
+      <label>{t('Категорія даних')}<Select
           name="category_code"
           required
           defaultValue={params.get('category') ?? ''}
@@ -179,10 +186,10 @@ function NewRequestForm({ onCreated }: { onCreated: (r: Req) => void }) {
                 {nm(c)}
               </option>
             ))}
-        </select>
+        </Select>
       </label>
       {candidates.data && candidates.data.length > 0 && (
-        <label>{t('Набір даних')}<select name="dataset_id" required key={combo.country + combo.category}>
+        <label>{t('Набір даних')}<Select name="dataset_id" required key={combo.country + combo.category}>
             {candidates.data.length > 1 && (
               <option value="">{t('— оберіть —')}</option>
             )}
@@ -191,16 +198,13 @@ function NewRequestForm({ onCreated }: { onCreated: (r: Req) => void }) {
                 {ttl(x)} · {t('версія {n}', { n: x.current_version_no })}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
       )}
       {candidates.data && candidates.data.length === 0 && (
         <p className="hint">{t('Набору для цієї країни й категорії ще немає — заявку буде прийнято як запит на дані (UC-08 AC1).')}</p>
       )}
-      <label>{t('Період даних: з')}<input name="start" type="date" required />
-      </label>
-      <label>{t('по')}<input name="end" type="date" required />
-      </label>
+      <DateRange label={t('Період даних')} value={period} onChange={setPeriod} names={['start', 'end']} kind="years" required />
       <label className="wide">{t('Мета використання')}<textarea name="purpose" required minLength={10} maxLength={2000} rows={2} />
       </label>
       <label>{t('Місце й спосіб використання')}<input name="usage_place" required minLength={2} maxLength={300} />
@@ -320,7 +324,7 @@ function RequestDetail({ req, onChanged }: { req: Req; onChanged: (r: Req) => vo
             <p>
               <label>
                 {t('Версія даних для дозволу')}{' '}
-                <select value={versionNo} onChange={(e) => setVersionNo(e.target.value)}>
+                <Select value={versionNo} onChange={(e) => setVersionNo(e.target.value)}>
                   <option value="">{t('найновіша опублікована (оновлюється з новими версіями)')}</option>
                   {card.data.versions.map((v) => (
                     <option key={v.id} value={v.version_no}>
@@ -328,19 +332,25 @@ function RequestDetail({ req, onChanged }: { req: Req; onChanged: (r: Req) => vo
                       {v.status === 'PUBLISHED' ? ` (${t('чинна')})` : ''}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               <span className="hint">{t('Старіша версія — дані із запізненням (наприклад, щоб не розкривати найсвіжіші значення).')}</span>
             </p>
           )}
           <button onClick={() => act.mutate({ path: 'provider-decision', body: { decision: 'APPROVED', ...pin } })}>{t('Погодити')}</button>
           <p>{t('Або звузити обсяг (у межах запитаного):')}</p>
-          <label>{t('з')}<input type="date" value={narrow.start} onChange={(e) => setNarrow({ ...narrow, start: e.target.value })} />
-          </label>{' '}
-          <label>{t('по')}<input type="date" value={narrow.end} onChange={(e) => setNarrow({ ...narrow, end: e.target.value })} />
-          </label>{' '}
+          <div className="filters">
+          <DateRange
+            label={t('Період даних')}
+            value={narrow}
+            onChange={(r) => setNarrow({ ...narrow, ...r })}
+            kind="years"
+            min={req.period.start ?? undefined}
+            max={req.period.end ?? undefined}
+          />
           <label>{t('строк, днів')}<input type="number" min={1} max={req.requested_term_days} value={narrow.term} onChange={(e) => setNarrow({ ...narrow, term: Number(e.target.value) })} />
-          </label>{' '}
+          </label>
+          </div>
           <button
             onClick={() =>
               act.mutate({

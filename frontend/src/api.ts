@@ -43,15 +43,3 @@ export async function fetchWithWake(url: string, opts: WaitOptions = {}): Promis
   }
   throw lastError instanceof Error ? lastError : new Error('SERVER_UNAVAILABLE');
 }
-
-export async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, { credentials: 'same-origin', ...init });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body?.detail ?? `HTTP ${res.status}`);
-  return body as T;
-}
-
-export async function sha256Hex(data: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-}

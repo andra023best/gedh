@@ -10,7 +10,7 @@ from app.models.identity import ConsentRecord, Organization, RegistrationRequest
 # Що зберігається, навіщо й скільки — табл. 3.26 звіту (UC-21 крок 2)
 RETENTION = [
     {
-        "data": "ПІБ, e-mail, хеш пароля, країна, організація, посада, мета",
+        "data": "Нікнейм, e-mail, хеш пароля, країна, ПІБ (за бажанням); від організації — ще посада й мета",
         "purpose": "надання доступу; виконання умов користування (GDPR ст. 6(1)(b))",
         "retention": "поки обліковий запис активний + 30 днів, потім анонімізація",
     },
@@ -23,6 +23,11 @@ RETENTION = [
         "data": "Записи згоди (версія, час, IP-адреса)",
         "purpose": "доказ наданої згоди (GDPR ст. 7(1))",
         "retention": "строк облікового запису + 3 роки",
+    },
+    {
+        "data": "Входи (час, результат, назва пристрою)",
+        "purpose": "захист облікового запису; ви бачите свої входи й можете їх завершити",
+        "retention": "до завершення входу + 30 днів",
     },
     {
         "data": "Заявки, дозволи, угоди, факти вивантаження",
@@ -60,6 +65,8 @@ def user_brief(db: Session, user: User) -> dict:
     org = db.get(Organization, user.organization_id) if user.organization_id else None
     return {
         "id": str(user.id),
+        "display_name": user.display_name,
+        "nickname": user.nickname,
         "full_name": user.full_name,
         "role": user.role.value,
         "status": user.status.value,

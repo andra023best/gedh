@@ -29,13 +29,15 @@ from app.models.enums import (
     AuditResult,
     Classification,
     DatasetStatus,
+    Priority,
     Role,
     VersionStatus,
 )
 from app.models.identity import Organization, User
 from app.models.ingestion import QualityIssue, QualityReport, QualityRule
-from app.models.reference import Country, DataCategory
+from app.models.reference import Country, DataCategory, Indicator
 from app.models.technical import StoredFile
+from app.seed.reference_data import RESTRICTED_CATEGORY
 
 router = APIRouter(tags=["uploads"])
 provider_only = require(Role.DATA_PROVIDER)
@@ -88,6 +90,7 @@ def version_out(db: Session, v: DatasetVersion, *, with_issues: bool = True) -> 
         "id": str(v.id),
         "dataset_id": str(v.dataset_id),
         "dataset_title_ua": d.title_ua if d else None,
+        "dataset_title_en": d.title_en if d else None,
         "country_code": d.country_code if d else None,
         "category_code": d.category_code if d else None,
         "is_synthetic": d.is_synthetic if d else None,
@@ -98,7 +101,7 @@ def version_out(db: Session, v: DatasetVersion, *, with_issues: bool = True) -> 
         "published_at": iso(v.published_at),
         "rejection_reason": v.rejection_reason,
         "previous_version_id": str(v.previous_id) if v.previous_id else None,
-        "uploaded_by": uploader.full_name if uploader else None,
+        "uploaded_by": uploader.display_name if uploader else None,
         "records": db.scalar(select(func.count(Observation.id)).where(Observation.version_id == v.id)),
         "source": None
         if src is None
@@ -119,6 +122,7 @@ def version_out(db: Session, v: DatasetVersion, *, with_issues: bool = True) -> 
             "warning_count": qr.warning_count,
             "score": qr.score,
             "warnings_confirmed_at": iso(qr.warnings_confirmed_at),
+            "warnings_comment": qr.warnings_comment,
             "issues": issues,
         },
     }
@@ -139,9 +143,9 @@ def published_version(db: Session, dataset_id: uuid.UUID) -> DatasetVersion | No
     ).first()
 
 
-def notify_role(db: Session, role: Role, subject: str, text: str, link: str | None = None) -> None:
+def notify_role(db: Session, role: Role, subject: str, text: str, link: str | None = None, **kw) -> None:
     users = db.scalars(select(User).where(User.role == role, User.status == AccountStatus.ACTIVE)).all()
-    notifier.notify(db, users, subject, text, link=link)
+    notifier.notify(db, users, subject, text, link=link, **kw)
 
 
 # ---------------------------------------------------------------------------- постачальник
@@ -181,6 +185,69 @@ def provider_datasets(user: User = Depends(provider_only), db: Session = Depends
             }
         )
     return out
+
+
+RECENT_SOURCES = 3
+
+
+@router.get("/provider/upload-hints")
+def upload_hints(user: User = Depends(provider_only), db: Session = Depends(get_db)) -> dict:
+    """S-53: що система вже знає — щоб постачальник не вводив того самого вдруге (UC-12 крок 2).
+
+    Лише метадані: першоджерела **своєї** організації, посада самого користувача, довідник показників
+    і категорія, у якій кожен закритий показник уже публікують. Підказки нічого не зберігають: їх видно
+    й можна змінити.
+    """
+    if user.organization_id is None:
+        raise ApiError(403, "ORGANIZATION_NOT_VERIFIED")
+    sources: list[dict] = []
+    for s in db.scalars(
+        select(SourceReference)
+        .join(DatasetVersion, DatasetVersion.id == SourceReference.version_id)
+        .join(RestrictedDataset, RestrictedDataset.id == DatasetVersion.dataset_id)
+        .where(RestrictedDataset.owner_org_id == user.organization_id)
+        .order_by(DatasetVersion.created_at.desc())
+        .limit(100)
+    ):
+        item = {
+            "document_title": s.document_title,
+            "methodology": s.methodology,
+            "responsible_person": s.responsible_person,
+        }
+        if item not in sources:
+            sources.append(item)
+        if len(sources) == RECENT_SOURCES:
+            break
+    # категорія, у якій показник має найбільше наборів (за рівності — де з'явився раніше)
+    datasets = func.count(func.distinct(RestrictedDataset.id))
+    category = dict(
+        RESTRICTED_CATEGORY
+    )  # показники, які додав адміністратор, — за вже опублікованими наборами
+    for code, cat in db.execute(
+        select(Observation.indicator_code, RestrictedDataset.category_code)
+        .join(DatasetVersion, DatasetVersion.id == Observation.version_id)
+        .join(RestrictedDataset, RestrictedDataset.id == DatasetVersion.dataset_id)
+        .where(DatasetVersion.status.in_([VersionStatus.PUBLISHED, VersionStatus.SUPERSEDED]))
+        .group_by(Observation.indicator_code, RestrictedDataset.category_code)
+        .order_by(datasets.desc(), func.min(DatasetVersion.created_at))
+    ):
+        category.setdefault(code, cat)
+    org = db.get(Organization, user.organization_id)
+    country = db.get(Country, org.country_code)
+    return {
+        "country": {"code": country.code, "name_ua": country.name_ua, "name_en": country.name_en},
+        "position": user.position,
+        "sources": sources,
+        "indicators": [
+            {
+                "code": i.code,
+                "name_ua": i.name_ua,
+                "name_en": i.name_en,
+                "category_code": category.get(i.code),
+            }
+            for i in db.scalars(select(Indicator).where(Indicator.is_active).order_by(Indicator.code))
+        ],
+    }
 
 
 def source_problems(title: str, methodology: str, person: str, number, doc_date, url, internal_ref) -> bool:
@@ -386,6 +453,7 @@ async def upload_dataset(
             "GEDH: новий набір на перевірку",
             f"Набір «{dataset.title_ua}», версія {next_no}, очікує перевірки першоджерела й публікації.",
             "/dg/review",
+            priority=Priority.ATTENTION,
         )
     return version_out(db, version)
 
@@ -434,6 +502,7 @@ def confirm_warnings(
         raise ApiError(409, "INVALID_STATE", status=v.status.value)
     qr = db.scalars(select(QualityReport).where(QualityReport.version_id == v.id)).one()
     qr.warnings_confirmed_at = datetime.now(UTC)
+    qr.warnings_comment = body.comment.strip()
     v.status = VersionStatus.PENDING_REVIEW
     audit.append(
         db,
@@ -453,6 +522,7 @@ def confirm_warnings(
         "GEDH: новий набір на перевірку",
         f"Набір «{d.title_ua}», версія {v.version_no} (з підтвердженими попередженнями), очікує перевірки.",
         "/dg/review",
+        priority=Priority.ATTENTION,
     )
     return version_out(db, v)
 
@@ -469,9 +539,9 @@ def review_queue(user: User = Depends(dg_only), db: Session = Depends(get_db)) -
     return [version_out(db, v, with_issues=False) for v in rows]
 
 
-def notify_uploader(db: Session, v: DatasetVersion, subject: str, text: str) -> None:
+def notify_uploader(db: Session, v: DatasetVersion, subject: str, text: str, **kw) -> None:
     u = db.get(User, v.uploaded_by_id) if v.uploaded_by_id else None
-    notifier.notify(db, [u], subject, text, link=f"/provider?version={v.id}")
+    notifier.notify(db, [u], subject, text, link=f"/provider?version={v.id}", **kw)
 
 
 @router.post("/dataset-versions/{version_id}/publish")
@@ -518,6 +588,7 @@ def publish(
             f"GEDH: заявка {r.number}",
             "Дані опубліковано. Перегляньте й прийміть угоду про обмін даними (14 днів).",
             exchange.req_link(r),
+            priority=Priority.ATTENTION,
         )
     notify_uploader(
         db,
@@ -564,5 +635,6 @@ def reject(
         v,
         "GEDH: набір відхилено",
         f"Набір «{d.title_ua}», версію {v.version_no}, відхилено DG-офіцером. Причина: {body.reason}",
+        priority=Priority.ATTENTION,
     )
     return version_out(db, v)

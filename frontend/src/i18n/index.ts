@@ -3,6 +3,7 @@
 // пропуски ловить тест i18n.test.ts. Зміна мови не перезавантажує сторінку й не скидає форм.
 import { useSyncExternalStore } from 'react';
 import { EN } from './en';
+import { EN_PATTERNS } from './enServer';
 
 export type Lang = 'uk' | 'en';
 type Params = Record<string, string | number | null | undefined>;
@@ -103,6 +104,13 @@ export function translate(target: Lang, uk: string, params?: Params): string {
   return params ? text.replace(/\{(\w+)\}/g, (m, k: string) => (k in params ? String(params[k] ?? '') : m)) : text;
 }
 export const t = (uk: string, params?: Params) => translate(lang, uk, params);
+
+/** Текст сервера обраною мовою: точний збіг або шаблон; невідомий лишається українським. */
+export function serverText(text: string): string {
+  if (lang !== 'en' || text in EN) return t(text);
+  const hit = EN_PATTERNS.find(([re]) => re.test(text));
+  return hit ? text.replace(hit[0], hit[1]) : text;
+}
 
 export const locale = () => (lang === 'en' ? 'en-GB' : 'uk-UA');
 export const fmtDay = (s: string | null | undefined) => (s ? new Date(s).toLocaleDateString(locale()) : '—');

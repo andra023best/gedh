@@ -1,16 +1,17 @@
-// UC-01 «Зареєструвати обліковий запис» (FR-01, FR-02, FR-04; DG-09, DG-10).
+// UC-01 «Зареєструвати обліковий запис» (FR-01, FR-02, FR-04; DG-09, DG-10). Особистий запис — без адміністратора;
+// поля організації з'являються, лише якщо людина її представляє (S-59).
 import { useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { ConsentDialog, type Consent } from '../components/ConsentText';
 import { byName, nm, t } from '../i18n';
 import { errorText } from '../lib/messages';
+import { cleanOrgForm } from '../lib/orgForm';
 import { api, ApiError } from '../lib/session';
+import OrgFields from '../components/OrgFields';
+import Select from '../components/Select';
 
 type Country = { code: string; name_ua: string; name_en?: string; is_active?: boolean };
-type Org = { id: string; name: string; country_code: string };
-
-const OTHER = '__other__';
 
 export default function RegisterPage() {
   const countries = useQuery({
@@ -20,11 +21,9 @@ export default function RegisterPage() {
       (await api<Country[]>('/countries'))
         .filter((c) => c.is_active !== false),
   });
-  const orgs = useQuery({ queryKey: ['organizations'], queryFn: () => api<Org[]>('/organizations') });
   const consent = useQuery({ queryKey: ['consent'], queryFn: () => api<Consent>('/auth/consent') });
 
-  const [accountType, setAccountType] = useState<'INDIVIDUAL' | 'ORGANIZATION_MEMBER'>('INDIVIDUAL');
-  const [orgChoice, setOrgChoice] = useState('');
+  const [member, setMember] = useState(false);
   const [consentAccepted, setConsentAccepted] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,21 +39,17 @@ export default function RegisterPage() {
       return;
     }
     form.delete('password2');
-    form.set('account_type', accountType);
+    form.set('account_type', member ? 'ORGANIZATION_MEMBER' : 'INDIVIDUAL');
     form.set('consent_accepted', String(consentAccepted));
     form.set('consent_text_version', consent.data?.text_version ?? '');
-    if (accountType === 'ORGANIZATION_MEMBER' && orgChoice && orgChoice !== OTHER) form.set('organization_id', orgChoice);
-    if (accountType !== 'ORGANIZATION_MEMBER' || orgChoice !== OTHER) form.delete('organization_name');
-    const doc = form.get('verification_document');
-    if (doc instanceof File && doc.size === 0) form.delete('verification_document');
-    if (accountType !== 'ORGANIZATION_MEMBER') form.delete('verification_document');
+    cleanOrgForm(form);
     setBusy(true);
     try {
       const res = await api<{ message: string }>('/auth/register', { method: 'POST', body: form });
       setDone(res.message);
     } catch (err) {
       if (err instanceof ApiError && err.status === 422 && Array.isArray(err.body.detail)) {
-        setError(t('Перевірте заповнення полів: ПІБ (≥ 2 символи), мета використання (≥ 10 символів).'));
+        setError(t('Перевірте заповнення полів.'));
       } else {
         setError(errorText(err));
       }
@@ -68,7 +63,8 @@ export default function RegisterPage() {
       <section className="narrow">
         <h1>{t('Перевірте пошту')}</h1>
         <p>{t(done)}</p>
-        <p>{t('Посилання в листі дійсне 24 год. Якщо листа немає, перевірте «Спам». Після підтвердження e-mail заявку розгляне адміністратор.')}</p>
+        <p>{t('Посилання в листі дійсне 24 год. Якщо листа немає, перевірте «Спам». Без підтвердження введені дані стираємо.')}</p>
+        {member && <p>{t('Після підтвердження відкриті дані доступні одразу, а заявку організації розгляне адміністратор.')}</p>}
       </section>
     );
   }
@@ -77,7 +73,9 @@ export default function RegisterPage() {
     <section className="narrow">
       <h1>{t('Реєстрація')}</h1>
       <form onSubmit={submit} className="form">
-        <label>{t('ПІБ')}<input name="full_name" required minLength={2} maxLength={200} />
+        <label>
+          {t('Нікнейм (3–30 знаків: літери, цифри, . _ -)')}
+          <input name="nickname" required minLength={3} maxLength={30} autoComplete="nickname" spellCheck={false} />
         </label>
         <label>
           E-mail
@@ -87,7 +85,7 @@ export default function RegisterPage() {
         </label>
         <label>{t('Повторіть пароль')}<input name="password2" type="password" required autoComplete="new-password" />
         </label>
-        <label>{t('Країна')}<select name="country_code" required defaultValue="">
+        <label>{t('Країна')}<Select name="country_code" required defaultValue="">
             <option value="" disabled>{t('— оберіть —')}</option>
             {/* абетка обраної мови (Є, І, Ї на своїх місцях) — порядок у БД залежить від її налаштувань */}
             {[...(countries.data ?? [])].sort(byName).map((c) => (
@@ -95,51 +93,34 @@ export default function RegisterPage() {
                 {nm(c)}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
-        <fieldset>
-          <legend>{t('Тип облікового запису')}</legend>
+        <div>
           <label className="inline">
-            <input
-              type="radio"
-              checked={accountType === 'INDIVIDUAL'}
-              onChange={() => setAccountType('INDIVIDUAL')}
-            />
-            {t('Індивідуальний аналітик (відкриті дані)')}
+            <input type="checkbox" checked={member} onChange={(e) => setMember(e.target.checked)} />
+            {t('Я представляю організацію')}
           </label>
-          <label className="inline">
-            <input
-              type="radio"
-              checked={accountType === 'ORGANIZATION_MEMBER'}
-              onChange={() => setAccountType('ORGANIZATION_MEMBER')}
-            />
-            {t('Представник організації (заявки на закриті дані, завантаження наборів)')}
+          <p className="hint">{t('Для заявок на закриті дані й завантаження наборів. Відкриті дані доступні й без цього.')}</p>
+        </div>
+        {member ? (
+          <OrgFields name="" />
+        ) : (
+          <label>
+            {t('ПІБ (необов’язково, можна додати чи змінити пізніше)')}
+            <input name="full_name" maxLength={200} autoComplete="name" />
           </label>
-        </fieldset>
-        {accountType === 'ORGANIZATION_MEMBER' && (
-          <>
-            <label>{t('Організація')}<select value={orgChoice} onChange={(e) => setOrgChoice(e.target.value)} required>
-                <option value="" disabled>{t('— оберіть —')}</option>
-                {orgs.data?.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.name} ({o.country_code})
-                  </option>
-                ))}
-                <option value={OTHER}>{t('Моєї організації немає в списку')}</option>
-              </select>
-            </label>
-            {orgChoice === OTHER && (
-              <label>{t('Назва організації')}<input name="organization_name" required maxLength={200} />
-              </label>
-            )}
-            <label>{t('Документ, що підтверджує працевлаштування (PDF, PNG або JPEG до 2 МБ). Не потрібен, якщо e-mail на домені організації.')}<input name="verification_document" type="file" accept=".pdf,.png,.jpg,.jpeg" />
-            </label>
-          </>
         )}
-        <label>{t('Посада (необов\'язково)')}<input name="position" maxLength={200} />
-        </label>
-        <label>{t('Мета використання платформи')}<textarea name="purpose" required minLength={10} maxLength={2000} rows={3} />
-        </label>
+        {/* пастка для ботів (S-59): людина цього поля не бачить, менеджерам паролів — не заповнювати */}
+        <input
+          className="trap"
+          name="website"
+          tabIndex={-1}
+          autoComplete="off"
+          aria-hidden="true"
+          data-lpignore="true"
+          data-1p-ignore="true"
+          data-bwignore="true"
+        />
         {/* S-46: галочка й посилання; повний текст — в окремому вікні (DG-09, DG-10) */}
         <div className="consent-row">
           <input

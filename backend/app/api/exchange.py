@@ -30,6 +30,7 @@ from app.models.enums import (
     DatasetStatus,
     DecisionType,
     GrantStatus,
+    Priority,
     Role,
     VerificationStatus,
     VersionStatus,
@@ -161,7 +162,7 @@ def request_out(db: Session, req: AccessRequest) -> dict:
                     else None
                 ),
                 "decided_at": iso(d.decided_at),
-                "decided_by": f"{by.full_name} ({by.role.value})" if by else None,
+                "decided_by": f"{by.display_name} ({by.role.value})" if by else None,
             }
         )
     dsa = db.scalars(select(DataSharingAgreement).where(DataSharingAgreement.request_id == req.id)).first()
@@ -179,7 +180,7 @@ def request_out(db: Session, req: AccessRequest) -> dict:
         "usage_place": req.usage_place,
         "requested_term_days": req.requested_term_days,
         "responsible_person": req.responsible_person,
-        "requester": requester.full_name if requester else None,
+        "requester": requester.display_name if requester else None,
         "requester_id": str(req.requester_id),
         "organization": org_public(org),
         "target_dataset_id": str(req.target_dataset_id) if req.target_dataset_id else None,
@@ -393,6 +394,7 @@ def create_request(
         "GEDH: нова заявка на закриті дані",
         f"Заявка {req.number} ({req.country_code} × {req.category_code}) очікує першого погодження.",
         req_link(req),
+        priority=Priority.ATTENTION,
     )
     return request_out(db, req)
 
@@ -487,6 +489,7 @@ def admin_decision(
             f"Заявка {req.number} ({req.category_code}) погоджена адміністратором "
             "і чекає вашого рішення щодо обсягу.",
             req_link(req),
+            priority=Priority.ATTENTION,
         )
     else:
         verb = "відхилено" if req.status == S.REJECTED else "потребує уточнення"
@@ -496,6 +499,7 @@ def admin_decision(
             f"GEDH: заявка {req.number} — {verb}",
             f"Коментар адміністратора: {reason}",
             req_link(req),
+            priority=Priority.ATTENTION,
         )
     return request_out(db, req)
 
@@ -536,6 +540,7 @@ def answer_clarification(
         "GEDH: відповідь на уточнення",
         f"Заявка {req.number} повернулася на розгляд.",
         req_link(req),
+        priority=Priority.ATTENTION,
     )
     return request_out(db, req)
 
@@ -652,7 +657,14 @@ def provider_decision(
         "угоду буде надіслано після публікації.",
         S.AWAITING_AGREEMENT: "Заявку погоджено. Перегляньте й прийміть угоду про обмін даними (14 днів).",
     }
-    notify(db, [requester], f"GEDH: заявка {req.number}", texts[req.status], req_link(req))
+    notify(
+        db,
+        [requester],
+        f"GEDH: заявка {req.number}",
+        texts[req.status],
+        req_link(req),
+        priority=Priority.INFO if req.status == S.AWAITING_DATA else Priority.ATTENTION,
+    )
     return request_out(db, req)
 
 
@@ -740,7 +752,7 @@ def grant_out(db: Session, g: AccessGrant) -> dict:
         else "EXPIRED",
         "suspension_reason": g.suspension_reason,
         "deletion_confirmed_at": iso(g.deletion_confirmed_at),
-        "grantee": grantee.full_name if grantee else None,
+        "grantee": grantee.display_name if grantee else None,
         "is_synthetic": d.is_synthetic if d else None,
         # S-42: зафіксована постачальником версія; None — найновіша
         "version_no": db.get(DatasetVersion, g.version_id).version_no if g.version_id else None,
@@ -974,6 +986,7 @@ def suspend_grant(
         "Доступ закрито. За угодою видаліть отримані дані й підтвердьте видалення "
         "на сторінці «Мої дозволи» (DG-12).",
         "/grants",
+        priority=Priority.ATTENTION,
     )
     notify(
         db,
@@ -982,5 +995,6 @@ def suspend_grant(
         f"Дозвіл{f' за заявкою {req.number}' if req else ''} на «{d.title_ua}» призупинено DG-офіцером. "
         f"Причина: {reason}",
         "/grants",
+        priority=Priority.ATTENTION,
     )
     return grant_out(db, g)

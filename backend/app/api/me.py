@@ -12,9 +12,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from app.api import serializers
+from app.api import account, organizations, serializers
 from app.api.auth import CSRF_COOKIE, REFRESH_COOKIE
-from app.core import audit, consent, security
+from app.core import audit, consent, mail, nickname, security
 from app.core.deps import current_user, get_db, request_id
 from app.core.errors import ApiError
 from app.core.proxy_guard import client_ip
@@ -31,12 +31,14 @@ router = APIRouter(prefix="/me", tags=["me"])
 
 @router.get("")
 def get_me(user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
-    return serializers.me(db, user)
+    return serializers.me(db, user) | {"organization_request": organizations.out(db, user)}
 
 
 class MePatch(BaseModel):
-    full_name: str | None = Field(default=None, min_length=2, max_length=200)
+    nickname: str | None = Field(default=None, max_length=60)
+    full_name: str | None = Field(default=None, max_length=200)
     position: str | None = Field(default=None, max_length=200)
+    country_code: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
 
 
 @router.patch("")
@@ -46,8 +48,20 @@ def update_me(
     changes = body.model_dump(exclude_unset=True)
     if not changes:
         raise ApiError(422, "NOTHING_TO_UPDATE")
-    if "full_name" in changes and not changes["full_name"]:
-        raise ApiError(422, "FULL_NAME_REQUIRED")
+    if "nickname" in changes:
+        changes["nickname"] = nickname.check(db, changes["nickname"] or "", user.id)
+    if "full_name" in changes:  # S-60: особистий запис може його прибрати, представник організації — ні
+        changes["full_name"] = (changes["full_name"] or "").strip() or None
+        applied = organizations.out(db, user)
+        waits = applied is not None and applied["status"] in ("PENDING", "NEEDS_CLARIFICATION")
+        if len(changes["full_name"] or "  ") < 2 or (
+            changes["full_name"] is None and (waits or not user.personal)
+        ):
+            raise ApiError(422, "FULL_NAME_REQUIRED")
+    # S-59: посада — лише в представників організацій; країну вони не міняють, бо її перевірив адміністратор
+    changes.pop("position" if user.personal else "country_code", None)
+    if "country_code" in changes and not changes["country_code"]:
+        raise ApiError(422, "INVALID_COUNTRY_CODE")
     for field, value in changes.items():
         setattr(user, field, value)
     # у журнал — лише назви змінених полів, без самих персональних даних (табл. 3.26, прим. 1)
@@ -62,7 +76,7 @@ def update_me(
         details={"fields": sorted(changes)},
     )
     db.commit()
-    return serializers.me(db, user)
+    return serializers.me(db, user) | {"organization_request": organizations.out(db, user)}
 
 
 class ConsentBody(BaseModel):
@@ -99,6 +113,7 @@ def accept_consent(
 
 class DeleteBody(BaseModel):
     password: str
+    confirm_email: str = Field(max_length=254)
     reason: Literal["DELETE_ACCOUNT", "WITHDRAW_CONSENT"]
     confirm_data_deletion: bool
 
@@ -107,8 +122,11 @@ class DeleteBody(BaseModel):
 def delete_me(
     body: DeleteBody, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)
 ) -> Response:
-    if not security.verify_password(user.password_hash, body.password):
-        raise ApiError(403, "PASSWORD_INCORRECT")  # UC-21 EX1
+    account.check_password(db, request, user, body.password)  # UC-21 EX1
+    if body.confirm_email.strip().lower() != user.email.lower():  # S-56: свідоме підтвердження
+        raise ApiError(422, "EMAIL_MISMATCH")
+    if account.last_of_role(db, user):
+        raise ApiError(409, "LAST_OF_ROLE")
     if not body.confirm_data_deletion:
         raise ApiError(422, "DELETION_CONFIRMATION_REQUIRED")  # DG-12
     now = datetime.now(UTC)
@@ -186,6 +204,14 @@ def delete_me(
         details={"reason": body.reason, "grants_ended": len(ended)},
     )
     db.commit()
+    mail.send(
+        mail.Mail(
+            to=user.email,
+            subject="GEDH: обліковий запис видалено",
+            text="Ваш обліковий запис GEDH деактивовано, доступ закрито. Персональні дані буде анонімізовано "
+            "через 30 днів.\nЯкщо це були не ви, негайно зверніться до адміністратора платформи.",
+        )
+    )
     response = Response(
         content='{"message":"Обліковий запис деактивовано; ПД буде анонімізовано через 30 днів."}',
         status_code=202,
@@ -247,7 +273,13 @@ def export_personal_data(
             {"at": iso(e.occurred_at), "result": e.result.value, "request_id": e.request_id} for e in logins
         ],
         "sessions": [
-            {"issued_at": iso(s.issued_at), "expires_at": iso(s.expires_at), "revoked_at": iso(s.revoked_at)}
+            {
+                "device": s.device,
+                "started_at": iso(s.started_at),
+                "issued_at": iso(s.issued_at),
+                "expires_at": iso(s.expires_at),
+                "revoked_at": iso(s.revoked_at),
+            }
             for s in db.scalars(
                 select(UserSession).where(UserSession.user_id == user.id).order_by(UserSession.issued_at)
             )
@@ -300,9 +332,10 @@ def export_personal_data(
                 select(Notification).where(Notification.user_id == user.id).order_by(Notification.created_at)
             )
         ],
-        "retention": "Строки зберігання — у тексті згоди (табл. 3.26 звіту); після видалення облікового "
-        "запису "
-        "дані анонімізуються через 30 днів.",
+        # що зберігається саме зараз і доки (S-56): рахується з бази в момент формування файлу
+        "data_stages": [
+            s | {"since": iso(s["since"]), "until": iso(s["until"])} for s in account.stages(db, user)
+        ],
     }
     body = json.dumps(data, ensure_ascii=False, indent=2).encode()
     sha = hashlib.sha256(body).hexdigest()

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.api.serializers import iso
 from app.core.deps import current_user, get_db
 from app.core.errors import ApiError
+from app.models.enums import Priority
 from app.models.identity import User
 from app.models.technical import Notification
 
@@ -21,6 +22,7 @@ def out(n: Notification) -> dict:
     return {
         "id": str(n.id),
         "kind": n.kind,
+        "priority": n.priority,
         "title": n.title,
         "text": n.text,
         "link": n.link,
@@ -32,6 +34,7 @@ def out(n: Notification) -> dict:
 @router.get("")
 def list_notifications(
     unread_only: bool = False,
+    priority: Priority | None = None,
     limit: int = Query(30, ge=1, le=100),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
@@ -39,11 +42,21 @@ def list_notifications(
     q = select(Notification).where(Notification.user_id == user.id)
     if unread_only:
         q = q.where(Notification.read_at.is_(None))
+    if priority:
+        q = q.where(Notification.priority == priority.value)
     items = db.scalars(q.order_by(Notification.created_at.desc()).limit(limit)).all()
-    unread = db.scalar(
-        select(func.count()).where(Notification.user_id == user.id, Notification.read_at.is_(None))
+    unread = dict(
+        db.execute(
+            select(Notification.priority, func.count())
+            .where(Notification.user_id == user.id, Notification.read_at.is_(None))
+            .group_by(Notification.priority)
+        ).all()
     )
-    return {"items": [out(n) for n in items], "unread": unread or 0}
+    return {
+        "items": [out(n) for n in items],
+        "unread": sum(unread.values()),
+        "unread_by_priority": unread,
+    }
 
 
 @router.post("/{notification_id}/read")

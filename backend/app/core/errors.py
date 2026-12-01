@@ -2,6 +2,7 @@
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError
 
 
 class ApiError(Exception):
@@ -44,7 +45,27 @@ def audit_denial(request: Request, exc: ApiError) -> None:
         db.commit()
 
 
+def audit_tamper(request: Request, exc: DBAPIError) -> bool:
+    """База відхилила зміну журналу аудиту (права ролі, тригери DG-19): DG-офіцер знає про спробу (S-52)."""
+    if getattr(exc.orig, "sqlstate", None) != "42501" or "audit_" not in str(exc) + str(exc.statement):
+        return False
+    from app.core import integrity  # локально: уникаємо циклічного імпорту
+
+    integrity.report_blocked_attempt(
+        getattr(request.state, "request_id", None) or "-",
+        getattr(request.state, "user", None),
+        f"{request.method} {request.url.path}",
+    )
+    return True
+
+
 def install(app: FastAPI) -> None:
+    @app.exception_handler(DBAPIError)
+    async def _db_error(request: Request, exc: DBAPIError) -> JSONResponse:
+        if not audit_tamper(request, exc):
+            raise exc
+        return JSONResponse({"detail": "AUDIT_TAMPER_BLOCKED"}, status_code=403)
+
     @app.exception_handler(ApiError)
     async def _api_error(request: Request, exc: ApiError) -> JSONResponse:
         audit_denial(request, exc)

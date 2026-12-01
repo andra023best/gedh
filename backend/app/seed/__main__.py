@@ -10,16 +10,18 @@ import random
 import uuid
 from datetime import UTC, date, datetime
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
-from app.core import consent, security
+from app.core import audit, consent, security
 from app.core.config import get_settings
 from app.core.db import new_session
 from app.ingestion.sources import BASE_URLS, SPECS
+from app.models.audit import AuditEvent
 from app.models.datasets import DatasetVersion, Observation, OpenDataset, RestrictedDataset, SourceReference
 from app.models.enums import (
     AccountStatus,
+    AuditAction,
     Classification,
     ConsentAction,
     DatasetStatus,
@@ -57,9 +59,35 @@ def set_demo_passwords(s: Session, users: list[User]) -> None:
             )
 
 
+def log_consent_version(s: Session) -> None:
+    """DG-10: нова версія тексту згоди — зміна налаштувань, один запис у журналі на версію."""
+    logged = s.scalar(
+        select(AuditEvent.seq).where(
+            AuditEvent.object_type == "consent_text", AuditEvent.object_id == consent.CURRENT_VERSION
+        )
+    )
+    if logged is None:
+        audit.append(
+            s,
+            action=AuditAction.CONFIG_CHANGE,
+            object_type="consent_text",
+            object_id=consent.CURRENT_VERSION,
+            request_id="deploy",
+            details={"published_at": consent.PUBLISHED_AT.isoformat()},
+        )
+
+
+def add_missing(s: Session, obj) -> None:
+    """Лише додає відсутнє (T-18): довідники й конектори веде адміністратор (UC-20), і запуск сервера
+    не має повертати їх до початкових — без запису в журнал його зміни зникали б після кожного сну Render."""
+    if s.get(type(obj), inspect(obj).mapper.primary_key_from_instance(obj)) is None:
+        s.add(obj)
+
+
 def seed_reference(s: Session) -> None:
     for code, ua, en in reference_data.COUNTRIES:
-        s.merge(
+        add_missing(
+            s,
             Country(
                 code=code,
                 name_ua=ua,
@@ -67,11 +95,12 @@ def seed_reference(s: Session) -> None:
                 is_active=True,
                 iso2=reference_data.ISO2.get(code),
                 iso_numeric=reference_data.ISO_NUMERIC.get(code),
-            )
+            ),
         )
     for row in reference_data.OPEN_INDICATORS:
         code, ua, en, definition, unit, scale, freq, hmin, hmax, tmin, tmax, _ = row
-        s.merge(
+        add_missing(
+            s,
             Indicator(
                 code=code,
                 name_ua=ua,
@@ -85,7 +114,7 @@ def seed_reference(s: Session) -> None:
                 hard_max=hmax,
                 typical_min=tmin,
                 typical_max=tmax,
-            )
+            ),
         )
     for (
         code,
@@ -100,7 +129,8 @@ def seed_reference(s: Session) -> None:
         tmin,
         tmax,
     ) in reference_data.RESTRICTED_INDICATORS:
-        s.merge(
+        add_missing(
+            s,
             Indicator(
                 code=code,
                 name_ua=ua,
@@ -114,10 +144,10 @@ def seed_reference(s: Session) -> None:
                 hard_max=hmax,
                 typical_min=tmin,
                 typical_max=tmax,
-            )
+            ),
         )
     for code, ua, en in reference_data.CATEGORIES:
-        s.merge(DataCategory(code=code, name_ua=ua, name_en=en))
+        add_missing(s, DataCategory(code=code, name_ua=ua, name_en=en))
     for code, dim, desc, sev in reference_data.QUALITY_RULES:
         s.merge(QualityRule(code=code, dimension=dim, description=desc, severity=sev, is_active=True))
     # Відкриті набори: по одному на показник; дані — імпортом з API джерел (етап Е2+, S-14)
@@ -137,7 +167,8 @@ def seed_reference(s: Session) -> None:
     s.flush()
     # Конектор на кожен відкритий набір (Connector → target 1); назва «ДЖЕРЕЛО КОД_ПОКАЗНИКА»
     for code, spec in SPECS.items():
-        s.merge(
+        add_missing(
+            s,
             Connector(
                 id=sid("connector", code),
                 name=f"{spec.source} {code}",
@@ -146,7 +177,7 @@ def seed_reference(s: Session) -> None:
                 schedule="0 3 * * 1",  # щотижня, понеділок 03:00 UTC (концепція §4.4)
                 is_enabled=True,
                 target_dataset_id=sid("open", code),
-            )
+            ),
         )
 
 
@@ -318,6 +349,7 @@ def main() -> None:
         if args.demo:
             s.flush()
             seed_demo(s)
+        log_consent_version(s)
     with new_session() as s:
         counts = {
             m.__tablename__: len(s.scalars(select(m)).all())

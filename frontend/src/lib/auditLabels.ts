@@ -1,5 +1,7 @@
+import { localized } from '../i18n';
+
 // Типи подій журналу аудиту (AuditAction, рис. 5.8; перелік подій — DG-17) українською.
-export const AUDIT_ACTION_UK: Record<string, string> = {
+export const AUDIT_ACTION_UK: Record<string, string> = localized<Record<string, string>>({
   LOGIN: 'вхід',
   LOGIN_FAILED: 'невдалий вхід',
   CONSENT_CHANGE: 'згода на обробку ПД',
@@ -24,16 +26,18 @@ export const AUDIT_ACTION_UK: Record<string, string> = {
   RETENTION_PURGE: 'видалення за строком зберігання',
   DELETION_CONFIRM: 'підтвердження видалення даних',
   SECURITY_INCIDENT: 'інцидент безпеки / заборонена дія',
-};
+});
 
-export const AUDIT_RESULT_UK: Record<string, string> = {
+export const AUDIT_RESULT_UK: Record<string, string> = localized<Record<string, string>>({
   SUCCESS: 'успіх',
   DENIED: 'відмова',
   ERROR: 'помилка',
-};
+});
 
-export const OBJECT_TYPE_UK: Record<string, string> = {
+export const OBJECT_TYPE_UK: Record<string, string> = localized<Record<string, string>>({
   user: 'обліковий запис',
+  user_access: 'доступ користувача',
+  consent_text: 'текст згоди',
   registration: 'заявка на реєстрацію',
   organization: 'організація',
   dataset: 'набір',
@@ -45,4 +49,4 @@ export const OBJECT_TYPE_UK: Record<string, string> = {
   audit_log: 'журнал аудиту',
   retention: 'строки зберігання',
   endpoint: 'маршрут API',
-};
+});

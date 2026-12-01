@@ -16,6 +16,7 @@ from app.core.proxy_guard import client_ip
 LIMITS = {
     "login": (10, 60),  # NFR-18: 10 спроб входу за хвилину з однієї IP
     "register": (5, 60),
+    "register_day": (30, 86_400),  # S-59: з однієї IP за добу (цілий клас в університеті — за одною IP)
     "mail": (5, 60),  # повторні листи, уточнення
     "api_key": (60, 60),  # NFR-18: 60 запитів за хвилину на API-ключ
 }
@@ -44,6 +45,23 @@ def check_key(prefix: str) -> None:
     limit, window = LIMITS["api_key"]
     now = time.monotonic()
     hits = _hits[("api_key", prefix)]
+    while hits and now - hits[0] > window:
+        hits.popleft()
+    if len(hits) >= limit:
+        raise ApiError(429, "RATE_LIMITED", retry_after=int(window - (now - hits[0])) + 1)
+    hits.append(now)
+
+
+USER_LIMIT = (240, 60)  # S-59: запитів користувача за хвилину; сторінка робить 5–10, робот — сотні
+
+
+def check_user(user_id) -> None:
+    """Ліміт на користувача, а не на IP: інакше один запис ботом заповнив би журнал переглядами (DG-17)."""
+    if not get_settings().rate_limit_enabled:
+        return
+    limit, window = USER_LIMIT
+    now = time.monotonic()
+    hits = _hits[("user", str(user_id))]
     while hits and now - hits[0] > window:
         hits.popleft()
     if len(hits) >= limit:

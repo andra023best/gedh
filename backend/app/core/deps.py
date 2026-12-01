@@ -51,12 +51,20 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
         raise ApiError(401, "ACCOUNT_NOT_ACTIVE", status=user.status.value)
     request.state.user = user
     request.state.session_id = session.id
+    ratelimit.check_user(user.id)
     require_current_consent(request, db, user)
     return user
 
 
 # DG-10 (S-39): поки не прийнято нову версію згоди, працюють лише профіль, сама згода, копія даних і видалення
-CONSENT_FREE_PATHS = ("/api/me", "/api/me/consent", "/api/me/export", "/api/me/delete", "/api/auth/consent")
+CONSENT_FREE_PATHS = (
+    "/api/me",
+    "/api/me/consent",
+    "/api/me/export",
+    "/api/me/data-stages",
+    "/api/me/delete",
+    "/api/auth/consent",
+)
 
 
 def require_current_consent(request: Request, db: Session, user: User) -> None:

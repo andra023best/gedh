@@ -21,8 +21,9 @@ from app.core.db import new_session
 from app.core.deps import get_db, request_id, require
 from app.core.errors import ApiError
 from app.ingestion import schedule, service, sources
-from app.models.datasets import Dataset, Observation
+from app.models.datasets import Dataset, Observation, RestrictedDataset
 from app.models.enums import AuditAction, Frequency, Role, RunTrigger
+from app.models.exchange import AccessRequest
 from app.models.identity import User
 from app.models.ingestion import Connector, ImportRun
 from app.models.reference import Country, DataCategory, Indicator
@@ -105,6 +106,7 @@ def connector_out(db: Session, c: Connector, runs: int = 5) -> dict:
         else None,
         "dataset_id": str(c.target_dataset_id),
         "dataset_title": ds.title_ua if ds else None,
+        "dataset_title_en": ds.title_en if ds else None,
         "runs": [run_out(r) for r in last],
     }
 
@@ -440,6 +442,23 @@ def update_category(
     log_change(db, request, admin, "category", c.code, changes)
     db.commit()
     return {"code": c.code, "name_ua": c.name_ua, "name_en": c.name_en}
+
+
+@router.delete("/categories/{code}", status_code=204)
+def delete_category(
+    code: str, request: Request, admin: User = Depends(admin_only), db: Session = Depends(get_db)
+) -> None:
+    """Категорію, у якій немає наборів і заявок, можна прибрати (як показник без даних, UC-20 EX2; S-56)."""
+    c = db.get(DataCategory, code.upper())
+    if c is None:
+        raise ApiError(404, "NOT_FOUND")
+    used = db.scalar(select(RestrictedDataset.id).where(RestrictedDataset.category_code == c.code).limit(1))
+    used = used or db.scalar(select(AccessRequest.id).where(AccessRequest.category_code == c.code).limit(1))
+    if used:
+        raise ApiError(409, "CATEGORY_HAS_DATA")
+    db.delete(c)
+    log_change(db, request, admin, "category", c.code, {"deleted": [{"name_ua": c.name_ua}, None]})
+    db.commit()
 
 
 # ------------------------------------------------------------------------ службові задачі (S-40, SQ-06)

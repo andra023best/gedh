@@ -1,7 +1,7 @@
 // Текст згоди на обробку персональних даних (DG-09, DG-10) — розділами; вікно для читання під час реєстрації.
 // Список розділів розбирає consentSections. Приймається версія українського тексту; англійською — переклад тієї самої версії.
-import { useEffect, useRef } from 'react';
 import { getLang, t } from '../i18n';
+import Sheet from './Sheet';
 
 export type Consent = { text_version: string; text: string; text_en?: string | null };
 
@@ -39,22 +39,9 @@ export default function ConsentText({ consent }: { consent: Consent }) {
 }
 
 export function ConsentDialog({ consent, open, onClose }: { consent?: Consent; open: boolean; onClose: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const d = ref.current;
-    if (!d) return;
-    if (open && !d.open) d.showModal(); // рідне вікно: фокус усередині, Esc закриває
-    if (!open && d.open) d.close();
-  }, [open]);
   return (
-    <dialog ref={ref} className="sheet" aria-labelledby="consent-title" onClose={onClose}>
-      <header>
-        <h2 id="consent-title">{t('Згода на обробку персональних даних')}</h2>
-        <button type="button" onClick={onClose}>
-          {t('Закрити')}
-        </button>
-      </header>
+    <Sheet title={t('Згода на обробку персональних даних')} open={open} onClose={onClose}>
       {consent ? <ConsentText consent={consent} /> : <p>{t('Завантаження…')}</p>}
-    </dialog>
+    </Sheet>
   );
 }

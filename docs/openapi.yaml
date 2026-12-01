@@ -109,14 +109,17 @@ paths:
       tags: [auth]
       summary: Зареєструвати обліковий запис
       description: |
-        Створює користувача зі статусом `PENDING_EMAIL`, запис згоди (версія тексту, час, IP) і заявку
-        на реєстрацію; надсилає лист із посиланням підтвердження (дійсне 24 год).
+        Створює користувача зі статусом `PENDING_EMAIL` і надсилає лист із посиланням підтвердження (24 год).
+        Особистий запис адміністратор не розглядає (S-59): після підтвердження відкриті дані доступні одразу.
+        Доказ згоди (версія, час, IP) і запис у журналі з'являються лише після підтвердження; непідтверджену
+        реєстрацію стирає щоденна задача.
 
         **Захист від перебору e-mail (UC-01 EX1):** якщо e-mail уже зареєстровано, відповідь та сама (202),
         а власнику адреси надсилається лист із пропозицією відновити пароль.
 
-        Для типу `ORGANIZATION_MEMBER` потрібен e-mail на домені обраної організації **або** документ
-        (PDF, PNG, JPEG ≤ 2 МБ; перевірка за сигнатурою файлу, NFR-19) — UC-01 AC1.
+        Для типу `ORGANIZATION_MEMBER` потрібні мета й e-mail на домені обраної організації **або** документ
+        (PDF, PNG, JPEG ≤ 2 МБ; перевірка за сигнатурою файлу, NFR-19) — UC-01 AC1. Поле `website` — пастка для
+        ботів: якщо заповнене, відповідь та сама, але нічого не створюється.
       operationId: register
       security: []
       x-roles: [GUEST]
@@ -147,17 +150,24 @@ paths:
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "422": { $ref: "#/components/responses/ValidationError" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503":
+          description: "`REGISTRATION_PAUSED` — вичерпано добову квоту листів, адміністраторів повідомлено"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
   /auth/verify-email:
     post:
       tags: [auth]
       summary: Підтвердити e-mail за одноразовим токеном з листа
-      description: Статус `PENDING_EMAIL` → `PENDING_REVIEW`; заявка потрапляє в чергу адміністратора (FR-02).
+      description: |
+        Статус `PENDING_EMAIL` → `ACTIVE`: можна входити, відкриті дані доступні (S-59). Якщо подано заявку
+        організації, вона потрапляє в чергу адміністратора (FR-02).
       operationId: verifyEmail
       security: []
       x-roles: [GUEST]
       x-fr: [FR-02]
       x-uc: [UC-01]
+      x-dg: [DG-10]
+      x-audit: CONSENT_CHANGE
       requestBody:
         required: true
         content:
@@ -275,6 +285,7 @@ paths:
               properties:
                 email: { type: string, format: email }
                 password: { type: string, format: password }
+                device: { type: [string, "null"], description: "Назва пристрою для списку входів (S-57), до 60 символів" }
       responses:
         "200":
           description: Вхід виконано
@@ -355,7 +366,7 @@ paths:
     patch:
       tags: [me]
       summary: Виправити власні персональні дані
-      description: Лише ПІБ і посада. Зміну організації описано на пізнішому етапі (UC-21 крок 4, DG-12).
+      description: Нікнейм і ПІБ; в особистого запису ще країна, у представника організації — посада (UC-21 крок 4, DG-12).
       operationId: updateMe
       x-roles: [ANALYST, ORG_REPRESENTATIVE, DATA_PROVIDER, ADMIN, DG_OFFICER]
       x-fr: [FR-34]
@@ -369,13 +380,53 @@ paths:
               type: object
               minProperties: 1
               properties:
-                full_name: { type: string, minLength: 2, maxLength: 200 }
+                nickname: { $ref: "#/components/schemas/Nickname" }
+                full_name: { type: [string, "null"], maxLength: 200, description: "Особистий запис може прибрати" }
                 position: { type: [string, "null"], maxLength: 200 }
+                country_code: { type: string, pattern: "^[A-Z]{3}$" }
       responses:
         "200":
           description: Оновлений профіль
           content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /me/organization-request:
+    post:
+      tags: [me]
+      summary: Подати заявку представника організації
+      description: |
+        Для особистого запису, який подається як представник організації пізніше, ніж під час реєстрації (S-59).
+        До рішення й після відхилення відкриті дані лишаються доступними; відхилену заявку можна подати знову.
+      operationId: applyForOrganization
+      x-roles: [ANALYST]
+      x-fr: [FR-03, FR-04]
+      x-uc: [UC-01, UC-02]
+      x-dg: [DG-09]
+      x-audit: CONFIG_CHANGE
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [purpose]
+              properties:
+                full_name: { type: string, maxLength: 200, description: "Якщо ще не вказано в профілі" }
+                organization_id: { type: [string, "null"], format: uuid }
+                organization_name: { type: [string, "null"], maxLength: 200 }
+                position: { type: [string, "null"], maxLength: 200 }
+                purpose: { type: string, minLength: 10, maxLength: 2000 }
+                verification_document: { type: string, format: binary, description: "PDF/PNG/JPEG ≤ 2 МБ" }
+            encoding:
+              verification_document:
+                contentType: application/pdf, image/png, image/jpeg
+      responses:
+        "201":
+          description: Заявку передано адміністратору
+          content: { application/json: { schema: { $ref: "#/components/schemas/OrganizationRequest" } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/InvalidState" }
         "422": { $ref: "#/components/responses/ValidationError" }
 
   /me/consent:
@@ -406,6 +457,148 @@ paths:
           description: "`CONSENT_VERSION_OUTDATED`"
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
+  /me/password:
+    post:
+      tags: [me]
+      summary: Змінити пароль
+      description: |
+        Потрібен поточний пароль; п'ять помилок поспіль блокують обліковий запис на 15 хв (NFR-14).
+        Інші входи завершуються, поточний лишається (S-56).
+      operationId: changePassword
+      x-roles: [ANALYST, ORG_REPRESENTATIVE, DATA_PROVIDER, ADMIN, DG_OFFICER]
+      x-fr: [FR-34]
+      x-uc: [UC-21]
+      x-audit: CONFIG_CHANGE (PASSWORD_CHANGED)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string, format: password }
+                new_password: { type: string, format: password }
+      responses:
+        "200": { description: "Пароль змінено" }
+        "403": { description: "`PASSWORD_INCORRECT`" }
+        "422": { description: "`WEAK_PASSWORD`, `PASSWORD_SAME`" }
+        "423": { description: "`ACCOUNT_LOCKED`" }
+
+  /me/email:
+    post:
+      tags: [me]
+      summary: Попросити зміну e-mail
+      description: |
+        Посилання (24 год) надходить на нову адресу, попередження — на стару. Відповідь однакова для вільної й
+        зайнятої адреси. Учасник, верифікований за доменом організації, може обрати лише адресу того самого домену.
+      operationId: requestEmailChange
+      x-roles: [ANALYST, ORG_REPRESENTATIVE, DATA_PROVIDER, ADMIN, DG_OFFICER]
+      x-fr: [FR-34, FR-04]
+      x-uc: [UC-21]
+      x-audit: CONFIG_CHANGE (EMAIL_CHANGE_REQUESTED, без адрес)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, new_email]
+              properties:
+                password: { type: string, format: password }
+                new_email: { type: string, maxLength: 254 }
+      responses:
+        "202": { description: "Прийнято" }
+        "403": { description: "`PASSWORD_INCORRECT`" }
+        "422": { description: "`INVALID_EMAIL`, `EMAIL_SAME`, `EMAIL_DOMAIN_REQUIRED`" }
+
+  /me/email/cancel:
+    post:
+      tags: [me]
+      summary: Скасувати запит на зміну e-mail
+      operationId: cancelEmailChange
+      x-roles: [ANALYST, ORG_REPRESENTATIVE, DATA_PROVIDER, ADMIN, DG_OFFICER]
+      x-fr: [FR-34]
+      x-uc: [UC-21]
+      responses:
+        "200": { description: "Скасовано" }
+
+  /auth/confirm-email:
+    post:
+      tags: [auth]
+      summary: Підтвердити нову адресу за посиланням з листа
+      operationId: confirmEmailChange
+      security: []
+      x-roles: [GUEST]
+      x-fr: [FR-34]
+      x-uc: [UC-21]
+      x-audit: CONFIG_CHANGE (EMAIL_CHANGED, без адрес)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "200": { description: "Адресу змінено, усі входи завершено" }
+        "400": { description: "`TOKEN_INVALID`" }
+        "409": { description: "`EMAIL_TAKEN`" }
+        "410": { description: "`TOKEN_EXPIRED`" }
+
+  /me/security:
+    get:
+      tags: [me]
+      summary: Відкриті входи й останні спроби
+      operationId: getAccountSecurity
+      x-roles: [ANALYST, ORG_REPRESENTATIVE, DATA_PROVIDER, ADMIN, DG_OFFICER]
+      x-fr: [FR-34]
+      x-uc: [UC-21]
+      responses:
+        "200": { description: "Відкриті входи з назвою пристрою, адреса, що чекає підтвердження, п'ять останніх спроб (без IP)" }
+
+  /me/sessions/{session_id}/revoke:
+    parameters:
+      - { name: session_id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [me]
+      summary: Завершити один вхід
+      operationId: revokeSession
+      x-roles: [ANALYST, ORG_REPRESENTATIVE, DATA_PROVIDER, ADMIN, DG_OFFICER]
+      x-fr: [FR-34]
+      x-uc: [UC-21]
+      x-audit: CONFIG_CHANGE (SESSION_REVOKED)
+      responses:
+        "200": { description: "Вхід завершено" }
+        "404": { description: "Немає такого входу" }
+        "409": { description: "`CURRENT_SESSION`" }
+
+  /me/sessions/revoke-others:
+    post:
+      tags: [me]
+      summary: Завершити інші входи
+      operationId: revokeOtherSessions
+      x-roles: [ANALYST, ORG_REPRESENTATIVE, DATA_PROVIDER, ADMIN, DG_OFFICER]
+      x-fr: [FR-34]
+      x-uc: [UC-21]
+      x-audit: CONFIG_CHANGE (SESSIONS_REVOKED)
+      responses:
+        "200": { description: "Скільки входів завершено" }
+
+  /me/data-stages:
+    get:
+      tags: [me]
+      summary: Що про мене зберігається зараз і доки
+      operationId: getDataStages
+      x-roles: [ANALYST, ORG_REPRESENTATIVE, DATA_PROVIDER, ADMIN, DG_OFFICER]
+      x-fr: [FR-34, FR-41]
+      x-uc: [UC-21]
+      x-dg: [DG-23, DG-24]
+      responses:
+        "200": { description: "Стан кожної категорії персональних даних, порахований з бази" }
+
   /me/delete:
     post:
       tags: [me]
@@ -427,9 +620,10 @@ paths:
           application/json:
             schema:
               type: object
-              required: [password, reason, confirm_data_deletion]
+              required: [password, confirm_email, reason, confirm_data_deletion]
               properties:
                 password: { type: string, format: password }
+                confirm_email: { type: string, maxLength: 254, description: "Власний e-mail — свідоме підтвердження (S-56)" }
                 reason: { type: string, enum: [DELETE_ACCOUNT, WITHDRAW_CONSENT] }
                 confirm_data_deletion:
                   type: boolean
@@ -444,14 +638,15 @@ paths:
           description: "`PASSWORD_INCORRECT` (UC-21 EX1)"
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "409":
-          description: "`PROVIDER_HAS_ACTIVE_GRANTS` — на набори постачальника є чинні дозволи (UC-21 EX2)"
+          description: "`PROVIDER_HAS_ACTIVE_GRANTS` — на набори постачальника є чинні дозволи (UC-21 EX2); `LAST_OF_ROLE` — останній адміністратор чи DG-офіцер"
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
 
   # ================================================================ admin: registrations
   /admin/registrations:
     get:
       tags: [admin-registrations]
-      summary: Черга заявок на реєстрацію
+      summary: Черга заявок представників організацій
+      description: Особисті записи адміністратор не розглядає (S-59).
       operationId: listRegistrations
       x-roles: [ADMIN]
       x-fr: [FR-03]
@@ -521,8 +716,8 @@ paths:
       tags: [admin-registrations]
       summary: Схвалити заявку з призначенням ролі
       description: |
-        Роль: `ANALYST`, `ORG_REPRESENTATIVE` або `DATA_PROVIDER`. Для двох останніх — верифікована організація
-        (FR-04). Адміністратор не може розглядати власну заявку (UC-02 EX2, D-01).
+        Роль: `ORG_REPRESENTATIVE` або `DATA_PROVIDER`, завжди з верифікованою організацією (FR-04). `ANALYST` —
+        рівень за замовчуванням. Адміністратор не може розглядати власну заявку (UC-02 EX2, D-01).
       operationId: approveRegistration
       x-roles: [ADMIN]
       x-fr: [FR-03, FR-04]
@@ -535,16 +730,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [role]
+              required: [role, organization_id]
               properties:
-                role: { type: string, enum: [ANALYST, ORG_REPRESENTATIVE, DATA_PROVIDER] }
-                organization_id:
-                  type: [string, "null"]
-                  format: uuid
-                  description: Обов'язкове для ORG_REPRESENTATIVE і DATA_PROVIDER
+                role: { type: string, enum: [ORG_REPRESENTATIVE, DATA_PROVIDER] }
+                organization_id: { type: string, format: uuid }
       responses:
         "200":
-          description: Обліковий запис активовано, заявнику надіслано лист
+          description: Роль надано, заявника повідомлено
           content: { application/json: { schema: { $ref: "#/components/schemas/Registration" } } }
         "403":
           description: "`SELF_REVIEW_FORBIDDEN`"
@@ -559,6 +751,7 @@ paths:
     post:
       tags: [admin-registrations]
       summary: Відхилити заявку з обов'язковою причиною
+      description: Вхід і відкриті дані лишаються; заявку можна подати знову (S-59).
       operationId: rejectRegistration
       x-roles: [ADMIN]
       x-fr: [FR-03]
@@ -601,6 +794,85 @@ paths:
         "200":
           description: Запит надіслано
           content: { application/json: { schema: { $ref: "#/components/schemas/Registration" } } }
+        "409": { $ref: "#/components/responses/InvalidState" }
+
+  /admin/users:
+    get:
+      tags: [admin-registrations]
+      summary: Знайти користувача за нікнеймом, ПІБ чи e-mail
+      operationId: listUsers
+      x-roles: [ADMIN]
+      x-fr: [FR-03]
+      x-uc: [UC-02]
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 200 }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/AccountStatus" }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Чинні й заблоковані записи, новіші — спершу
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: "#/components/schemas/UserRow" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /admin/users/{user_id}/block:
+    parameters:
+      - $ref: "#/components/parameters/PathUserId"
+    post:
+      tags: [admin-registrations]
+      summary: Заблокувати обліковий запис із причиною
+      description: |
+        Входи завершуються одразу; людина отримує причину листом. Запис у журналі бачить DG-офіцер, адміністратор
+        журналу не бачить. Адміністратора й DG-офіцера заблокувати не можна (DG-07).
+      operationId: blockUser
+      x-roles: [ADMIN]
+      x-fr: [FR-03]
+      x-uc: [UC-02]
+      x-dg: [DG-07]
+      x-audit: CONFIG_CHANGE
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReasonBody" }
+      responses:
+        "200":
+          description: Заблоковано
+          content: { application/json: { schema: { $ref: "#/components/schemas/UserRow" } } }
+        "409":
+          description: "`STAFF_PROTECTED`; `INVALID_STATE`"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /admin/users/{user_id}/unblock:
+    parameters:
+      - $ref: "#/components/parameters/PathUserId"
+    post:
+      tags: [admin-registrations]
+      summary: Розблокувати обліковий запис
+      operationId: unblockUser
+      x-roles: [ADMIN]
+      x-fr: [FR-03]
+      x-uc: [UC-02]
+      x-audit: CONFIG_CHANGE
+      responses:
+        "200":
+          description: Доступ відновлено
+          content: { application/json: { schema: { $ref: "#/components/schemas/UserRow" } } }
         "409": { $ref: "#/components/responses/InvalidState" }
 
   /admin/organizations:
@@ -1002,6 +1274,41 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/DatasetDetail" }
+
+  /provider/upload-hints:
+    get:
+      tags: [uploads]
+      summary: Підказки для форми завантаження
+      description: |
+        Те, що система вже знає: останні першоджерела своєї організації, посада користувача, довідник показників
+        із категорією, у якій показник уже публікують. Лише метадані, нічого не зберігає (S-53).
+      operationId: getUploadHints
+      x-roles: [DATA_PROVIDER]
+      x-fr: [FR-21]
+      x-uc: [UC-12]
+      responses:
+        "200":
+          description: Підказки
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [country, position, sources, indicators]
+                properties:
+                  country: { type: object }
+                  position: { type: [string, "null"] }
+                  sources:
+                    type: array
+                    maxItems: 3
+                    items:
+                      type: object
+                      required: [document_title, methodology, responsible_person]
+                  indicators:
+                    type: array
+                    items:
+                      type: object
+                      required: [code, name_ua, name_en, category_code]
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /provider/uploads:
     post:
@@ -1558,24 +1865,26 @@ paths:
       x-uc: [UC-08, UC-09, UC-10, UC-11, UC-12, UC-13, UC-19]
       parameters:
         - { name: unread_only, in: query, schema: { type: boolean, default: false } }
+        - { name: priority, in: query, schema: { type: string, enum: [INFO, ATTENTION, CRITICAL] } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 30 } }
       responses:
         "200":
-          description: Сповіщення й кількість непрочитаних
+          description: Сповіщення й кількість непрочитаних (усього й за пріоритетом)
           content:
             application/json:
               schema:
                 type: object
-                required: [items, unread]
+                required: [items, unread, unread_by_priority]
                 properties:
                   items:
                     type: array
                     items:
                       type: object
-                      required: [id, kind, title, text, created_at]
+                      required: [id, kind, priority, title, text, created_at]
                       properties:
                         id: { type: string, format: uuid }
                         kind: { type: string }
+                        priority: { type: string, enum: [INFO, ATTENTION, CRITICAL], description: "до відома / чекає дії / збій чи загроза (S-57)" }
                         title: { type: string }
                         text: { type: string }
                         link: { type: [string, "null"], description: "Сторінка сайту, напр. /requests?id=…" }
@@ -1917,6 +2226,18 @@ paths:
       x-audit: CONFIG_CHANGE (старе й нове значення)
       responses:
         "200": { description: Категорія }
+    delete:
+      tags: [admin-config]
+      summary: Видалити категорію, у якій немає наборів і заявок
+      operationId: deleteCategory
+      x-roles: [ADMIN]
+      x-priority: Should
+      x-fr: [FR-43]
+      x-uc: [UC-20]
+      x-audit: CONFIG_CHANGE
+      responses:
+        "204": { description: Видалено }
+        "409": { description: "`CATEGORY_HAS_DATA`" }
 
   /me/api-keys:
     get:
@@ -1998,6 +2319,7 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/AuditEvent" }
                   next_before_seq: { type: [integer, "null"] }
+                  integrity: { $ref: "#/components/schemas/AuditIntegrity" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
   /audit/events/{seq}:
@@ -2036,6 +2358,8 @@ paths:
       description: |
         Перераховує SHA-256 усіх записів від першого (UC-15 AC1). Відповідь — «цілісність підтверджено»
         або номер першого запису, де ланцюжок порушено. Сама перевірка записується (`AUDIT_VIEW`).
+        S-52: система перевіряє ланцюжок сама після кожної операції, а цей запит — незалежний перерахунок зараз.
+        Поки ланцюжок порушено, операції, що мають потрапити в журнал, відповідають 503 `AUDIT_CHAIN_BROKEN`.
       operationId: verifyAuditIntegrity
       x-roles: [DG_OFFICER]
       x-priority: Could
@@ -2049,15 +2373,12 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [ok, checked, first_broken_seq, last_seq, last_hash, checked_at]
-                properties:
-                  ok: { type: boolean }
-                  checked: { type: integer, minimum: 0 }
-                  first_broken_seq: { type: [integer, "null"] }
-                  last_seq: { type: integer, minimum: 0 }
-                  last_hash: { type: string }
-                  checked_at: { type: string, format: date-time }
+                allOf:
+                  - $ref: "#/components/schemas/AuditIntegrity"
+                  - type: object
+                    required: [last_hash]
+                    properties:
+                      last_hash: { type: string }
         "403": { $ref: "#/components/responses/Forbidden" }
 
   /audit/export:
@@ -2285,6 +2606,11 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    PathUserId:
+      name: user_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     PathToken:
       name: token
       in: path
@@ -2415,7 +2741,7 @@ components:
       enum: [ANALYST, ORG_REPRESENTATIVE, DATA_PROVIDER, ADMIN, DG_OFFICER]
     AccountStatus:
       type: string
-      enum: [PENDING_EMAIL, PENDING_REVIEW, ACTIVE, REJECTED, DEACTIVATED, ANONYMIZED]
+      enum: [PENDING_EMAIL, PENDING_REVIEW, ACTIVE, REJECTED, BLOCKED, DEACTIVATED, ANONYMIZED]
     ReviewStatus:
       type: string
       enum: [PENDING, NEEDS_CLARIFICATION, APPROVED, REJECTED]
@@ -2450,9 +2776,10 @@ components:
         published_at: { type: string, format: date-time }
     RegistrationForm:
       type: object
-      required: [full_name, email, password, country_code, account_type, purpose, consent_accepted, consent_text_version]
+      required: [nickname, email, password, country_code, account_type, consent_accepted, consent_text_version]
       properties:
-        full_name: { type: string, minLength: 2, maxLength: 200 }
+        nickname: { $ref: "#/components/schemas/Nickname" }
+        full_name: { type: [string, "null"], maxLength: 200, description: "Обов'язкове лише для ORGANIZATION_MEMBER (S-60)" }
         email: { type: string, format: email, maxLength: 254 }
         password:
           type: string
@@ -2464,8 +2791,9 @@ components:
         account_type: { type: string, enum: [INDIVIDUAL, ORGANIZATION_MEMBER] }
         organization_id: { type: [string, "null"], format: uuid, description: "Верифікована організація (ORGANIZATION_MEMBER)" }
         organization_name: { type: [string, "null"], maxLength: 200, description: "Якщо організації немає в списку (UC-02 AC2)" }
-        position: { type: [string, "null"], maxLength: 200 }
-        purpose: { type: string, minLength: 10, maxLength: 2000 }
+        position: { type: [string, "null"], maxLength: 200, description: "Лише ORGANIZATION_MEMBER" }
+        purpose: { type: [string, "null"], minLength: 10, maxLength: 2000, description: "Обов'язкова для ORGANIZATION_MEMBER" }
+        website: { type: string, maxLength: 200, description: "Пастка для ботів — людина не заповнює" }
         consent_accepted: { type: boolean, const: true }
         consent_text_version: { type: string }
         verification_document: { type: string, format: binary, description: "PDF/PNG/JPEG ≤ 2 МБ" }
@@ -2480,12 +2808,19 @@ components:
         consent_update_required:
           type: boolean
           description: Прийнята версія згоди застаріла — показати нову (UC-03 AC2)
+    Nickname:
+      type: string
+      minLength: 3
+      maxLength: 30
+      description: "Унікальний без урахування регістру; літери, цифри, крапка, дефіс, підкреслення"
     UserBrief:
       type: object
-      required: [id, full_name, role, status]
+      required: [id, display_name, nickname, role, status]
       properties:
         id: { type: string, format: uuid }
-        full_name: { type: string }
+        display_name: { type: string, description: "Особистий запис — нікнейм; від організації — ПІБ" }
+        nickname: { type: string }
+        full_name: { type: [string, "null"] }
         role: { $ref: "#/components/schemas/Role" }
         status: { $ref: "#/components/schemas/AccountStatus" }
         organization: { oneOf: [{ $ref: "#/components/schemas/OrganizationPublic" }, { type: "null" }] }
@@ -2496,6 +2831,7 @@ components:
           required: [email, country_code, created_at, consent, retention]
           properties:
             email: { type: string, format: email }
+            organization_request: { oneOf: [{ $ref: "#/components/schemas/OrganizationRequest" }, { type: "null" }] }
             position: { type: [string, "null"] }
             country_code: { type: string }
             created_at: { type: string, format: date-time }
@@ -2541,6 +2877,33 @@ components:
             country_code: { type: string }
             status: { $ref: "#/components/schemas/AccountStatus" }
             organization: { oneOf: [{ $ref: "#/components/schemas/OrganizationPublic" }, { type: "null" }] }
+    OrganizationRequest:
+      type: object
+      required: [status, organization_name, submitted_at]
+      properties:
+        status: { $ref: "#/components/schemas/ReviewStatus" }
+        organization_name: { type: [string, "null"] }
+        submitted_at: { type: string, format: date-time }
+        decision_reason: { type: [string, "null"] }
+        clarification_note: { type: [string, "null"] }
+        clarification_answered: { type: boolean }
+    UserRow:
+      type: object
+      required: [id, display_name, nickname, email, role, status, country_code, created_at, protected]
+      properties:
+        id: { type: string, format: uuid }
+        display_name: { type: string }
+        nickname: { type: string }
+        full_name: { type: [string, "null"] }
+        email: { type: string, format: email }
+        role: { $ref: "#/components/schemas/Role" }
+        status: { $ref: "#/components/schemas/AccountStatus" }
+        country_code: { type: string }
+        organization: { oneOf: [{ $ref: "#/components/schemas/OrganizationPublic" }, { type: "null" }] }
+        created_at: { type: string, format: date-time }
+        blocked_at: { type: [string, "null"], format: date-time }
+        blocked_reason: { type: [string, "null"] }
+        protected: { type: boolean, description: "Адміністратор або DG-офіцер — заблокувати не можна" }
     OrganizationPublic:
       type: object
       required: [id, name, type, country_code]
@@ -2723,6 +3086,7 @@ components:
         warning_count: { type: integer }
         score: { type: number, minimum: 0, maximum: 100 }
         warnings_confirmed_at: { type: [string, "null"], format: date-time }
+        warnings_comment: { type: [string, "null"], description: "пояснення постачальника до попереджень (S-53)" }
         issues:
           type: array
           items: { $ref: "#/components/schemas/QualityIssue" }
@@ -2733,6 +3097,7 @@ components:
         id: { type: string, format: uuid }
         dataset_id: { type: string, format: uuid }
         dataset_title_ua: { type: string }
+        dataset_title_en: { type: [string, "null"] }
         version_no: { type: integer }
         status: { $ref: "#/components/schemas/VersionStatus" }
         file_hash: { type: [string, "null"], description: SHA-256 }
@@ -2843,6 +3208,17 @@ components:
         grantee: { type: string, description: ПІБ }
 
     # ---------------------------------------------------------------- аудит
+    AuditIntegrity:
+      description: Результат останньої перевірки всього ланцюжка журналу (S-52)
+      type: object
+      required: [ok, problem, first_broken_seq, checked, last_seq, checked_at]
+      properties:
+        ok: { type: boolean }
+        problem: { type: [string, "null"], enum: [CHAIN, PROTECTION, null] }
+        first_broken_seq: { type: [integer, "null"] }
+        checked: { type: integer, minimum: 0 }
+        last_seq: { type: integer, minimum: 0 }
+        checked_at: { type: [string, "null"], format: date-time }
     AuditEvent:
       type: object
       required: [seq, occurred_at, action, object_type, object_id, result, request_id, prev_hash, hash]

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fetchWithWake, sha256Hex } from './api';
+import { fetchWithWake } from './api';
 
 const noSleep = () => Promise.resolve();
 
@@ -28,12 +28,5 @@ describe('fetchWithWake', () => {
       'HTTP 502',
     );
     expect(fetchFn).toHaveBeenCalledTimes(3);
-  });
-});
-
-describe('sha256Hex', () => {
-  it('рахує хеш як backend', async () => {
-    const data = new TextEncoder().encode('abc').buffer as ArrayBuffer;
-    expect(await sha256Hex(data)).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
   });
 });

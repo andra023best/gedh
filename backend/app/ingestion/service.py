@@ -19,7 +19,7 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core import audit
+from app.core import audit, integrity
 from app.ingestion import quality, schedule, sources
 from app.models.datasets import DatasetVersion, Observation
 from app.models.enums import AuditAction, AuditResult, RunStatus, RunTrigger, VersionStatus
@@ -98,6 +98,7 @@ def run_connector(
 
     `result` — уже розібраний файл резервного імпорту (UC-20 AC4) замість запиту до API.
     """
+    integrity.require_ok(db)  # S-52: без надійного журналу нових версій не публікуємо
     today = today or date.today()
     indicator_code = connector.name.split()[-1]  # «WB GDP_USD» → GDP_USD
     spec = sources.SPECS[indicator_code]
@@ -266,9 +267,10 @@ def notify_admins(db: Session, results: list[dict]) -> None:
     if not problems:
         return
     from app.core import notifier  # локально: notifier тягне пошту, а цей модуль — і для CLI-імпорту
-    from app.models.enums import AccountStatus, Role
+    from app.models.enums import AccountStatus, Priority, Role
     from app.models.identity import User
 
+    failed = any(r["status"] != RunStatus.SUCCEEDED.value for r in problems)
     lines = []
     for r in problems:
         what = STATUS_UK.get(r["status"], "успішно")
@@ -282,4 +284,5 @@ def notify_admins(db: Session, results: list[dict]) -> None:
         "Конектори, що потребують уваги (якщо запуск невдалий, наявні дані не змінено):\n" + "\n".join(lines),
         link="/admin/connectors",
         kind="IMPORT_SUMMARY",
+        priority=Priority.ATTENTION if failed else Priority.INFO,
     )

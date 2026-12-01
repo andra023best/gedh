@@ -37,12 +37,14 @@ class User(Base):
     __table_args__ = (
         # e-mail СѓРЅС–РєР°Р»СЊРЅРёР№ Р±РµР· СѓСЂР°С…СѓРІР°РЅРЅСЏ СЂРµРіС–СЃС‚СЂСѓ
         Index("uq_users_email_lower", func.lower(text("email")), unique=True),
+        Index("uq_users_nickname_lower", func.lower(text("nickname")), unique=True),
         CheckConstraint("failed_login_count >= 0", name="failed_login_count_non_negative"),
         CheckConstraint("country_code ~ '^[A-Z]{3}$'", name="country_code_iso3"),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
-    full_name: Mapped[str] = mapped_column(String(200))
+    nickname: Mapped[str] = mapped_column(String(30), default=lambda: f"user-{uuid.uuid4().hex[:12]}")
+    full_name: Mapped[str | None] = mapped_column(String(200))  # S-60: обов'язкове лише для організацій
     email: Mapped[str] = mapped_column(String(254))
     password_hash: Mapped[str] = mapped_column(String(255))
     position: Mapped[str | None] = mapped_column(String(200))
@@ -52,9 +54,22 @@ class User(Base):
     failed_login_count: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = tz()
     deactivated_at: Mapped[datetime | None] = tz()
+    blocked_at: Mapped[datetime | None] = tz()
+    blocked_reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = created_at()
     # User в†’ Organization 0..1
     organization_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("organizations.id"))
+
+    @property
+    def personal(self) -> bool:
+        """Особистий запис: відкриті дані, без організації й службової ролі (S-59)."""
+        return self.role == Role.ANALYST and self.organization_id is None
+
+    @property
+    def display_name(self) -> str:
+        """Як людину бачать інші: від організації — за ПІБ, особистий запис — за нікнеймом (S-60)."""
+        named = not self.personal or self.status == AccountStatus.ANONYMIZED
+        return (self.full_name if named else None) or self.nickname
 
 
 class RegistrationRequest(Base):
@@ -102,6 +117,9 @@ class Session(Base):
     issued_at: Mapped[datetime] = created_at()
     expires_at: Mapped[datetime] = tz(nullable=False)
     revoked_at: Mapped[datetime | None] = tz()
+    # S-57: коротка назва пристрою (без IP і User-Agent) і час першого входу
+    device: Mapped[str | None] = mapped_column(String(60))
+    started_at: Mapped[datetime | None] = tz()
 
 
 class ApiKey(Base):

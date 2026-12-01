@@ -1,4 +1,7 @@
-"""Розгляд заявок на реєстрацію й ведення організацій адміністратором (UC-02; FR-03, FR-04; D-01)."""
+"""Заявки організацій (UC-02; FR-03, FR-04; D-01) і ведення організацій адміністратором.
+
+Особисті записи адміністратор не схвалює (S-59).
+"""
 
 import re
 import uuid
@@ -15,10 +18,12 @@ from app.api.auth import new_clarification_token
 from app.core import audit, mail
 from app.core.deps import get_db, request_id, require
 from app.core.errors import ApiError
+from app.core.notifier import notify
 from app.models.enums import (
     AccountStatus,
     AuditAction,
     OrganizationType,
+    Priority,
     ReviewStatus,
     Role,
     VerificationStatus,
@@ -67,9 +72,9 @@ def list_registrations(
     db: Session = Depends(get_db),
 ) -> dict:
     q = select(RegistrationRequest).join(User, User.id == RegistrationRequest.user_id)
-    if status is None:  # черга: лише заявки з підтвердженим e-mail, що чекають рішення (FR-02)
+    if status is None:  # черга: заявки організацій з підтвердженим e-mail, що чекають рішення (FR-02, S-59)
         q = q.where(
-            User.status == AccountStatus.PENDING_REVIEW,
+            User.status == AccountStatus.ACTIVE,
             RegistrationRequest.status.in_([ReviewStatus.PENDING, ReviewStatus.NEEDS_CLARIFICATION]),
         )
     else:
@@ -109,7 +114,7 @@ def get_registration_document(
 
 
 class ApproveBody(BaseModel):
-    role: Literal["ANALYST", "ORG_REPRESENTATIVE", "DATA_PROVIDER"]
+    role: Literal["ORG_REPRESENTATIVE", "DATA_PROVIDER"]
     organization_id: uuid.UUID | None = None
 
 
@@ -123,22 +128,17 @@ def approve(
 ) -> dict:
     rr = ensure_reviewable(get_rr(db, rr_id), admin)
     user = db.get(User, rr.user_id)
-    if user.status != AccountStatus.PENDING_REVIEW:
+    if user.status != AccountStatus.ACTIVE:
         raise ApiError(409, "INVALID_STATE", status=user.status.value)
     role = Role(body.role)
-    org = None
-    if role in (
-        Role.ORG_REPRESENTATIVE,
-        Role.DATA_PROVIDER,
-    ):  # FR-04: належність до верифікованої організації
-        if body.organization_id is None:
-            raise ApiError(422, "ORGANIZATION_REQUIRED")
-        org = db.get(Organization, body.organization_id)
-        if org is None:
-            raise ApiError(422, "ORGANIZATION_NOT_FOUND")
-        if org.status != VerificationStatus.VERIFIED:
-            raise ApiError(409, "ORGANIZATION_NOT_VERIFIED")
-    user.role, user.status, user.organization_id = role, AccountStatus.ACTIVE, org.id if org else None
+    if body.organization_id is None:  # FR-04: належність до верифікованої організації
+        raise ApiError(422, "ORGANIZATION_REQUIRED")
+    org = db.get(Organization, body.organization_id)
+    if org is None:
+        raise ApiError(422, "ORGANIZATION_NOT_FOUND")
+    if org.status != VerificationStatus.VERIFIED:
+        raise ApiError(409, "ORGANIZATION_NOT_VERIFIED")
+    user.role, user.organization_id = role, org.id
     decide(db, rr, admin, ReviewStatus.APPROVED, None)
     audit.append(
         db,
@@ -148,16 +148,15 @@ def approve(
         request_id=request_id(request),
         actor_id=admin.id,
         actor_role=admin.role,
-        details={"decision": "APPROVED", "role": role.value, "organization_id": str(org.id) if org else None},
+        details={"decision": "APPROVED", "role": role.value, "organization_id": str(org.id)},
     )
     db.commit()
-    mail.send(
-        mail.Mail(
-            to=user.email,
-            subject="GEDH: обліковий запис схвалено",
-            text=f"Вітаємо, {user.full_name}! Ваш обліковий запис на GEDH схвалено. "
-            f"Увійти можна тут: {mail.page('/login')}",
-        )
+    notify(
+        db,
+        [user],
+        "GEDH: заявку організації схвалено",
+        f"Тепер ви працюєте від «{org.name}». Оновіть сторінку, щоб побачити нові розділи.",
+        link="/",
     )
     return serializers.registration(db, rr)
 
@@ -176,8 +175,8 @@ def reject(
 ) -> dict:
     rr = ensure_reviewable(get_rr(db, rr_id), admin)
     user = db.get(User, rr.user_id)
-    user.status = AccountStatus.REJECTED
-    decide(db, rr, admin, ReviewStatus.REJECTED, body.reason)
+    decide(db, rr, admin, ReviewStatus.REJECTED, body.reason)  # відкриті дані лишаються доступними (S-59)
+    user.position = None  # без організації посада не потрібна (S-59)
     audit.append(
         db,
         action=AuditAction.REGISTRATION_DECISION,
@@ -189,12 +188,13 @@ def reject(
         details={"decision": "REJECTED"},
     )
     db.commit()
-    mail.send(
-        mail.Mail(
-            to=user.email,
-            subject="GEDH: заявку на реєстрацію відхилено",
-            text=f"На жаль, вашу заявку відхилено. Причина: {body.reason}",
-        )
+    notify(
+        db,
+        [user],
+        "GEDH: заявку організації відхилено",
+        f"Причина: {body.reason}\nВідкриті дані вам і далі доступні; нову заявку можна подати з профілю.",
+        link="/profile",
+        priority=Priority.ATTENTION,
     )
     return serializers.registration(db, rr)
 

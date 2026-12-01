@@ -2,7 +2,7 @@
 // дозволи → вивантаження. Чужі дозволи й вивантаження бачать лише DG-офіцер і організація-власник.
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
-import { fmtDay as d, fmtTime as dt, t, ttl } from '../i18n';
+import { fmtDay as d, fmtTime as dt, serverText, t, ttl } from '../i18n';
 import { GRANT_STATUS_UK, statusClass, VERSION_STATUS_UK } from '../lib/datasetStatus';
 import { errorText, ROLE_UK } from '../lib/messages';
 import { api } from '../lib/session';
@@ -56,7 +56,7 @@ export default function LineagePage() {
       <h1>{t('Походження: {name}', { name: ttl(dataset) })}</h1>
       {dataset.is_synthetic && <p className="synthetic">{t('СИНТЕТИЧНІ ДАНІ')}</p>}
       <p className="hint">
-        {t('Ліцензія:')} {dataset.licence}.{scope === 'own' && ` ${t('Дозволи й вивантаження показано лише ваші.')}`}
+        {t('Ліцензія:')} {serverText(dataset.licence)}.{scope === 'own' && ` ${t('Дозволи й вивантаження показано лише ваші.')}`}
       </p>
 
       {versions.length === 0 && <p>{t('Версій поки немає.')}</p>}

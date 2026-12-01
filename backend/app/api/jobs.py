@@ -12,24 +12,26 @@ from fastapi import APIRouter, BackgroundTasks, Request
 from sqlalchemy import delete, or_, select
 
 from app.api.exchange import OFFER_TTL, admins, notify, providers_of, req_link
-from app.core import audit, scheduler
+from app.core import audit, integrity, scheduler
 from app.core.config import get_settings
 from app.core.db import new_session
 from app.core.deps import request_id
 from app.core.errors import ApiError
 from app.core.notifier import already_sent
 from app.ingestion.service import run_all
+from app.models.audit import AuditEvent
 from app.models.datasets import RestrictedDataset
 from app.models.enums import (
     AccessRequestStatus,
     AccountStatus,
     AuditAction,
     GrantStatus,
+    Priority,
     ReviewStatus,
     RunTrigger,
 )
 from app.models.exchange import AccessGrant, AccessRequest, DataSharingAgreement
-from app.models.identity import ApiKey, RegistrationRequest, User
+from app.models.identity import ApiKey, ConsentRecord, RegistrationRequest, User
 from app.models.identity import Session as UserSession
 from app.models.technical import ActionToken, Notification, RawPayload, StoredFile
 
@@ -117,6 +119,7 @@ def expire_grants(rid: str, now: datetime | None = None) -> dict:
                 f"Дозвіл на «{d.title_ua}» завершився. За угодою видаліть отримані дані й підтвердьте "
                 "видалення на сторінці «Мої дозволи» (DG-12).",
                 "/grants",
+                priority=Priority.ATTENTION,
             )
             # UC-19 крок 4: постачальника теж повідомляють
             notify(
@@ -147,6 +150,7 @@ def expire_grants(rid: str, now: datetime | None = None) -> dict:
                 "буде видалити й підтвердити видалення (DG-12); продовження — лише новою заявкою (DG-08).",
                 "/grants",
                 kind="GRANT_EXPIRY_REMINDER",
+                priority=Priority.ATTENTION,
                 ref=str(g.id),
             )
             reminded += 1
@@ -170,6 +174,7 @@ def expire_grants(rid: str, now: datetime | None = None) -> dict:
                     f"{req.submitted_at:%d.%m.%Y} і ще не розглянута (понад {REVIEW_DAYS} робочих днів).",
                     req_link(req),
                     kind="REVIEW_REMINDER",
+                    priority=Priority.ATTENTION,
                     ref=str(req.id),
                 )
                 review_reminded += 1
@@ -211,17 +216,18 @@ def job_expire_grants(request: Request) -> dict:
 REMIND_BEFORE = timedelta(days=7)  # UC-19 AC2
 NOTIFICATION_KEEP = timedelta(days=180)  # S-34: сповіщення — технічні записи
 ANONYMIZE_AFTER = timedelta(days=30)  # табл. 3.26, DG-24: обліковий запис — поки активний + 30 днів
-UNCONFIRMED_KEEP = timedelta(days=30)  # реєстрація без підтвердження e-mail — так само 30 днів
+UNCONFIRMED_KEEP = timedelta(hours=24)  # S-59: реєстрацію без підтвердження e-mail стираємо повністю
 TOKEN_KEEP = timedelta(days=30)  # технічні записи: використані або прострочені токени й сесії
 ANON_NAME = "Анонімізований користувач"
 
 
 def anonymize(db, user: User, now: datetime) -> None:
-    """DG-24: ПІБ, e-mail і посада стираються; ідентифікатор лишається псевдонімом у журналі аудиту.
+    """DG-24: нікнейм, ПІБ, e-mail і посада стираються; ідентифікатор лишається псевдонімом у журналі аудиту.
 
     Записи згоди (з IP) зберігаються ще 3 роки (табл. 3.26) — їх не змінює й тригер DG-10.
     """
     user.full_name = ANON_NAME
+    user.nickname = f"anonymized-{user.id.hex[:16]}"
     user.email = f"anonymized-{user.id.hex}@anonymized.invalid"
     user.position = None
     user.password_hash = "!"  # noqa: S105 — не є хешем Argon2, тож увійти неможливо
@@ -239,11 +245,29 @@ def anonymize(db, user: User, now: datetime) -> None:
     db.execute(delete(ApiKey).where(ApiKey.user_id == user.id))
 
 
+def delete_unconfirmed(db, now: datetime) -> int:
+    """Непідтверджена реєстрація не лишає сліду; якщо слід уже є (спроба входу в журналі) — анонімізація."""
+    stale = db.scalars(
+        select(User).where(
+            User.status == AccountStatus.PENDING_EMAIL, User.created_at <= now - UNCONFIRMED_KEEP
+        )
+    ).all()
+    for u in stale:
+        traced = db.scalar(select(AuditEvent.seq).where(AuditEvent.actor_id == u.id).limit(1))
+        traced = traced or db.scalar(select(ConsentRecord.id).where(ConsentRecord.user_id == u.id).limit(1))
+        if traced:
+            anonymize(db, u, now)
+        else:
+            db.execute(delete(StoredFile).where(StoredFile.owner_id == u.id))
+            db.execute(delete(User).where(User.id == u.id))  # токени й заявка — каскадом
+    return len(stale)
+
+
 def apply_retention(rid: str, now: datetime | None = None) -> dict:
     """DG-23: строки зберігання з табл. 3.26 — щоденно; кожна категорія з кількістю записів — у журнал аудиту.
 
     1. Облікові записи: деактивовані понад 30 днів, відхилені заявки на реєстрацію понад 30 днів,
-       непідтверджені e-mail понад 30 днів → анонімізація (DG-24).
+       → анонімізація (DG-24); непідтверджені e-mail понад 24 год → повне видалення (S-59).
     2. Файли (документи верифікації, відхилені файли карантину) з минулим `delete_after` → видалення.
     3. Сирі відповіді API старші 90 днів → видалення (хеш лишається в журналі запуску).
     4. Технічні записи: використані чи прострочені токени дій і сесії старші 30 днів.
@@ -253,6 +277,7 @@ def apply_retention(rid: str, now: datetime | None = None) -> dict:
     edge = now - ANONYMIZE_AFTER
     counts: dict[str, int] = {}
     with new_session() as db:
+        integrity.require_ok(db)  # S-52
         rejected = select(RegistrationRequest.user_id).where(
             RegistrationRequest.status == ReviewStatus.REJECTED, RegistrationRequest.decided_at <= edge
         )
@@ -263,8 +288,6 @@ def apply_retention(rid: str, now: datetime | None = None) -> dict:
                     or_(
                         (User.status == AccountStatus.DEACTIVATED) & (User.deactivated_at <= edge),
                         (User.status == AccountStatus.REJECTED) & User.id.in_(rejected),
-                        (User.status == AccountStatus.PENDING_EMAIL)
-                        & (User.created_at <= now - UNCONFIRMED_KEEP),
                     ),
                 )
             )
@@ -272,6 +295,7 @@ def apply_retention(rid: str, now: datetime | None = None) -> dict:
         for u in users:
             anonymize(db, u, now)
         counts["accounts_anonymized"] = len(users)
+        counts["unconfirmed_deleted"] = delete_unconfirmed(db, now)
         counts["files_deleted"] = db.execute(
             delete(StoredFile).where(StoredFile.delete_after.is_not(None), StoredFile.delete_after <= now)
         ).rowcount

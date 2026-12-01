@@ -93,7 +93,7 @@ def test_list_filters_pagination_and_view_is_logged(c, dg):
         "items"
     ][0]
     assert ghost["actor_label"] == "невідомий e-mail" and "ghost" not in ghost["details"]
-    assert nobody == {"items": [], "next_before_seq": None}
+    assert (nobody["items"], nobody["next_before_seq"]) == ([], None)
     future = (datetime.now(UTC) + timedelta(days=1)).isoformat()
     assert c.get("/api/audit/events", headers=h, params={"from": future}).json()["items"] == []
     assert c.get("/api/audit/events", headers=h, params={"country": "ukr"}).status_code == 422

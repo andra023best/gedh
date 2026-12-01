@@ -1,18 +1,20 @@
-// UC-02 «Розглянути заявку на реєстрацію» (FR-03, FR-04; D-01).
+// UC-02 «Розглянути заявку» (FR-03, FR-04; D-01): представники організацій. Особистих записів тут немає (S-59).
+// Черга ліворуч, заявка й рішення праворуч (S-54).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { fmtDay, localized, nm, t } from '../i18n';
 import { blobFetch } from '../lib/download';
-import { errorText, ROLE_UK, STATUS_UK } from '../lib/messages';
+import { errorText, ROLE_UK } from '../lib/messages';
 import { api, post } from '../lib/session';
+import Select from '../components/Select';
 
 type Org = { id: string; name: string; type: string; country_code: string; status?: string };
+type Named = { code: string; name_ua: string; name_en?: string };
 type Registration = {
   id: string;
   status: string;
-  account_type: string;
   purpose: string;
   submitted_at: string;
-  decision_reason: string | null;
   has_document: boolean;
   email_domain_matches_organization: boolean | null;
   organization_name: string | null;
@@ -27,8 +29,13 @@ type Registration = {
   };
 };
 
-// Документ потребує токена, тому завантажуємо через fetch і віддаємо браузеру як файл
-const downloadDocument = (id: string) => blobFetch(`/admin/registrations/${id}/document`);
+const ROLES = ['ORG_REPRESENTATIVE', 'DATA_PROVIDER'];
+const ORG_TYPE_UK = localized<Record<string, string>>({
+  GOVERNMENT: 'державна установа',
+  UNIVERSITY: 'університет',
+  ANALYTICS_COMPANY: 'аналітична компанія',
+});
+const waits = (r: Registration) => r.status === 'NEEDS_CLARIFICATION' && !r.clarification_answer;
 
 export default function AdminRegistrationsPage() {
   const qc = useQueryClient();
@@ -36,195 +43,241 @@ export default function AdminRegistrationsPage() {
     queryKey: ['registrations'],
     queryFn: () => api<{ items: Registration[]; total: number }>('/admin/registrations'),
   });
-  const orgs = useQuery({ queryKey: ['admin-orgs'], queryFn: () => api<Org[]>('/admin/organizations') });
   const [selected, setSelected] = useState<string | null>(null);
-  const current = queue.data?.items.find((r) => r.id === selected) ?? null;
+  const [done, setDone] = useState<string | null>(null);
+  // ті, де чекаємо відповіді заявника, — у кінці: зараз із ними нічого робити
+  const items = [...(queue.data?.items ?? [])].sort((a, b) => Number(waits(a)) - Number(waits(b)));
+  const current = items.find((r) => r.id === selected) ?? items[0];
 
   return (
     <section>
-      <h1>Заявки на реєстрацію</h1>
-      {queue.isLoading && <p>Завантаження…</p>}
-      {queue.error && <p className="error">{errorText(queue.error)}</p>}
-      {queue.data && queue.data.items.length === 0 && <p>Черга порожня.</p>}
-      {queue.data && queue.data.items.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>Подано</th>
-              <th>Заявник</th>
-              <th>Тип</th>
-              <th>Статус</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {queue.data.items.map((r) => (
-              <tr key={r.id} className={r.id === selected ? 'selected' : undefined}>
-                <td>{new Date(r.submitted_at).toLocaleString('uk-UA')}</td>
-                <td>
-                  {r.applicant.full_name}
-                  <br />
-                  <small>{r.applicant.email}</small>
-                </td>
-                <td>{r.account_type === 'INDIVIDUAL' ? 'індивідуальний' : 'представник організації'}</td>
-                <td>{STATUS_UK[r.status] ?? r.status}</td>
-                <td>
-                  <button onClick={() => setSelected(r.id)}>Розглянути</button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <h1>{t('Заявки організацій')}</h1>
+      {done && (
+        <p className="ok" role="status">
+          {done}
+        </p>
       )}
+      {queue.isLoading && <p>{t('Завантаження…')}</p>}
+      {queue.error && <p className="error">{errorText(queue.error)}</p>}
+      {queue.data && items.length === 0 && <p className="empty">{t('Черга порожня.')}</p>}
       {current && (
-        <Review
-          key={current.id}
-          r={current}
-          orgs={orgs.data ?? []}
-          onDone={() => {
-            setSelected(null);
-            void qc.invalidateQueries({ queryKey: ['registrations'] });
-            void qc.invalidateQueries({ queryKey: ['admin-orgs'] });
-          }}
-        />
+        <div className="split">
+          <ul className="picker tall">
+            {items.map((r) => (
+              <li key={r.id}>
+                <button
+                  type="button"
+                  aria-pressed={r.id === current.id}
+                  onClick={() => {
+                    setSelected(r.id);
+                    setDone(null);
+                  }}
+                >
+                  <span>
+                    {r.applicant.full_name}
+                    <small className={waits(r) ? 'status wait' : undefined}>
+                      {waits(r) ? t('чекаємо відповіді') : fmtDay(r.submitted_at)}
+                    </small>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <Review
+            key={current.id}
+            r={current}
+            onDone={(text) => {
+              setDone(text);
+              setSelected(null);
+              void qc.invalidateQueries({ queryKey: ['registrations'] });
+            }}
+          />
+        </div>
       )}
     </section>
   );
 }
 
-function Review({ r, orgs, onDone }: { r: Registration; orgs: Org[]; onDone: () => void }) {
-  const verified = orgs.filter((o) => o.status === 'VERIFIED');
-  const [role, setRole] = useState(r.account_type === 'INDIVIDUAL' ? 'ANALYST' : 'ORG_REPRESENTATIVE');
+function Review({ r, onDone }: { r: Registration; onDone: (text: string) => void }) {
+  const qc = useQueryClient();
+  const countries = useQuery({ queryKey: ['countries'], queryFn: () => api<Named[]>('/countries') });
+  const orgs = useQuery({ queryKey: ['admin-orgs'], queryFn: () => api<Org[]>('/admin/organizations') });
+  const verified = (orgs.data ?? []).filter((o) => o.status === 'VERIFIED');
+  const [role, setRole] = useState(ROLES[0]);
   const [orgId, setOrgId] = useState(r.applicant.organization?.id ?? '');
+  const [orgType, setOrgType] = useState('ANALYTICS_COMPANY');
+  const [mode, setMode] = useState<'decide' | 'reject' | 'clarify'>('decide');
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const needsOrg = role !== 'ANALYST';
+  const country = countries.data?.find((c) => c.code === r.applicant.country_code);
+  const unknownOrg = r.organization_name && !r.applicant.organization && !orgId;
 
   const act = useMutation({
-    mutationFn: ({ path, body }: { path: string; body: unknown }) => post(`/admin/registrations/${r.id}/${path}`, body),
-    onSuccess: onDone,
+    mutationFn: ({ path, body }: { path: string; body: unknown; done: string }) => post(`/admin/registrations/${r.id}/${path}`, body),
+    onSuccess: (_, v) => onDone(`${r.applicant.full_name}: ${v.done}.`),
     onError: (err) => setError(errorText(err)),
   });
-
   const createOrg = useMutation({
     mutationFn: () =>
-      post<Org>('/admin/organizations', {
-        name: r.organization_name,
-        type: 'ANALYTICS_COMPANY',
-        country_code: r.applicant.country_code,
-      }),
-    onSuccess: (org) => {
+      post<Org>('/admin/organizations', { name: r.organization_name, type: orgType, country_code: r.applicant.country_code }),
+    onSuccess: async (org) => {
+      await qc.invalidateQueries({ queryKey: ['admin-orgs'] });
       setOrgId(org.id);
-      onDone();
     },
     onError: (err) => setError(errorText(err)),
   });
+  const switchTo = (m: typeof mode) => {
+    setMode(m);
+    setText('');
+    setError(null);
+  };
+  const match = r.email_domain_matches_organization;
 
   return (
-    <div className="card">
+    <div>
       <h2>{r.applicant.full_name}</h2>
       <dl className="kv">
         <dt>E-mail</dt>
         <dd>
           {r.applicant.email}
-          {r.email_domain_matches_organization === true && ' ✅ домен збігається з доменом організації'}
-          {r.email_domain_matches_organization === false && ' ⚠️ домен не збігається з доменом організації'}
-        </dd>
-        <dt>Країна</dt>
-        <dd>{r.applicant.country_code}</dd>
-        <dt>Посада</dt>
-        <dd>{r.applicant.position || '—'}</dd>
-        <dt>Організація</dt>
-        <dd>{r.applicant.organization?.name ?? r.organization_name ?? '—'}</dd>
-        <dt>Мета</dt>
-        <dd>{r.purpose}</dd>
-        <dt>Документ</dt>
-        <dd>
-          {r.has_document ? (
-            <button type="button" onClick={() => void downloadDocument(r.id)}>
-              Завантажити документ
-            </button>
-          ) : (
-            'немає'
+          {match !== null && (
+            <div className={match ? 'status good' : 'status wait'}>
+              {match ? t('домен збігається з доменом організації') : t('домен не збігається з доменом організації')}
+            </div>
           )}
         </dd>
+        <dt>{t('Країна')}</dt>
+        <dd>{country ? nm(country) : r.applicant.country_code}</dd>
+        {(r.applicant.organization || r.organization_name) && (
+          <>
+            <dt>{t('Організація')}</dt>
+            <dd>{r.applicant.organization?.name ?? r.organization_name}</dd>
+          </>
+        )}
+        {r.applicant.position && (
+          <>
+            <dt>{t('Посада')}</dt>
+            <dd>{r.applicant.position}</dd>
+          </>
+        )}
+        <dt>{t('Мета')}</dt>
+        <dd>{r.purpose}</dd>
+        {r.has_document && (
+          <>
+            <dt>{t('Документ')}</dt>
+            <dd>
+              {/* документ потребує токена, тому завантажуємо через fetch */}
+              <button type="button" className="link" onClick={() => void blobFetch(`/admin/registrations/${r.id}/document`)}>
+                {t('Завантажити документ')}
+              </button>
+            </dd>
+          </>
+        )}
         {r.clarification_note && (
           <>
-            <dt>Уточнення</dt>
+            <dt>{t('Уточнення')}</dt>
             <dd>
-              Питання: {r.clarification_note}
-              <br />
-              Відповідь: {r.clarification_answer ?? 'ще немає'}
+              {r.clarification_note}
+              <blockquote className="answer">{r.clarification_answer ?? t('Відповіді ще немає.')}</blockquote>
             </dd>
           </>
         )}
       </dl>
 
-      <h3>Схвалити</h3>
-      <label>
-        Роль{' '}
-        <select value={role} onChange={(e) => setRole(e.target.value)}>
-          {['ANALYST', 'ORG_REPRESENTATIVE', 'DATA_PROVIDER'].map((x) => (
-            <option key={x} value={x}>
-              {ROLE_UK[x]}
-            </option>
-          ))}
-        </select>
-      </label>
-      {needsOrg && (
-        <label>
-          {' '}
-          Верифікована організація{' '}
-          <select value={orgId} onChange={(e) => setOrgId(e.target.value)}>
-            <option value="">— оберіть —</option>
-            {verified.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.name} ({o.country_code})
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {needsOrg && r.organization_name && !r.applicant.organization && (
-        <p>
-          Організації «{r.organization_name}» немає в довіднику.{' '}
-          <button type="button" onClick={() => createOrg.mutate()} disabled={createOrg.isPending}>
-            Створити й верифікувати її
-          </button>
-        </p>
-      )}
-      <p>
-        <button
-          disabled={act.isPending || (needsOrg && !orgId)}
-          onClick={() => act.mutate({ path: 'approve', body: { role, organization_id: needsOrg ? orgId : null } })}
-        >
-          Схвалити
-        </button>
-      </p>
-
-      <h3>Відхилити або запитати уточнення</h3>
-      <textarea
-        rows={3}
-        placeholder="Причина відхилення або питання до заявника (щонайменше 5 символів)"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-      />
-      <p>
-        <button
-          className="danger"
-          disabled={act.isPending || text.trim().length < 5}
-          onClick={() => act.mutate({ path: 'reject', body: { reason: text.trim() } })}
-        >
-          Відхилити
-        </button>{' '}
-        <button
-          disabled={act.isPending || text.trim().length < 5}
-          onClick={() => act.mutate({ path: 'clarify', body: { note: text.trim() } })}
-        >
-          Запитати уточнення
-        </button>
-      </p>
-      {error && <p className="error">{error}</p>}
+      <div className="decide bar">
+        {mode === 'decide' ? (
+          <>
+            <div className="filters">
+              <label>
+                {t('Роль')}
+                <Select value={role} onChange={(e) => setRole(e.target.value)}>
+                  {ROLES.map((x) => (
+                    <option key={x} value={x}>
+                      {ROLE_UK[x]}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              <label>
+                {t('Верифікована організація')}
+                <Select value={orgId} onChange={(e) => setOrgId(e.target.value)}>
+                  <option value="">{t('— оберіть —')}</option>
+                  {verified.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.name} ({o.country_code})
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              {unknownOrg && (
+                <label>
+                  {t('«{name}» немає в довіднику. Її тип:', { name: r.organization_name })}
+                  <Select value={orgType} onChange={(e) => setOrgType(e.target.value)}>
+                    {Object.keys(ORG_TYPE_UK).map((x) => (
+                      <option key={x} value={x}>
+                        {ORG_TYPE_UK[x]}
+                      </option>
+                    ))}
+                  </Select>
+                </label>
+              )}
+            </div>
+            {unknownOrg ? (
+              <button type="button" className="primary" disabled={createOrg.isPending} onClick={() => createOrg.mutate()}>
+                {t('Організацію перевірено — додати')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="primary"
+                disabled={act.isPending || !orgId}
+                onClick={() =>
+                  act.mutate({
+                    path: 'approve',
+                    body: { role, organization_id: orgId },
+                    done: `${t('схвалено')}, ${ROLE_UK[role]}`,
+                  })
+                }
+              >
+                {t('Схвалити')}
+              </button>
+            )}{' '}
+            <button type="button" onClick={() => switchTo('clarify')}>
+              {t('Запитати уточнення…')}
+            </button>{' '}
+            <button type="button" className="danger" onClick={() => switchTo('reject')}>
+              {t('Відхилити…')}
+            </button>
+          </>
+        ) : (
+          <>
+            <label>
+              {mode === 'reject'
+                ? t('Причина відхилення — її побачить заявник (≥ 5 символів)')
+                : t('Питання до заявника — надійде листом (≥ 5 символів)')}
+              <textarea rows={2} maxLength={2000} value={text} onChange={(e) => setText(e.target.value)} />
+            </label>
+            <button
+              type="button"
+              className={mode === 'reject' ? 'danger' : 'primary'}
+              disabled={act.isPending || text.trim().length < 5}
+              onClick={() =>
+                act.mutate(
+                  mode === 'reject'
+                    ? { path: 'reject', body: { reason: text.trim() }, done: t('відхилено') }
+                    : { path: 'clarify', body: { note: text.trim() }, done: t('питання надіслано') },
+                )
+              }
+            >
+              {mode === 'reject' ? t('Відхилити') : t('Надіслати питання')}
+            </button>{' '}
+            <button type="button" onClick={() => switchTo('decide')}>
+              {t('Назад')}
+            </button>
+          </>
+        )}
+        {error && <p className="error">{error}</p>}
+      </div>
     </div>
   );
 }

@@ -1,36 +1,49 @@
-// Глобус покриття (UC-04, FR-06): обертається сам, його можна крутити, країна з даними — зелена.
-// Обертання зупиняється при наведенні, кнопкою паузи й для тих, хто вимкнув анімації (NFR-24);
-// текстова альтернатива — список країн поруч (AnalyticsPages). decorative — фон на екрані гостя, без даних.
-import { geoCentroid, geoContains, geoGraticule10, geoOrthographic, geoPath } from 'd3-geo';
+// Глобус покриття (UC-04, FR-06): велика куля на всю ширину сторінки, видно верхню частину (S-58).
+// Обертається, поки курсор не на кулі й країну не вибрано. Наведена у списку країна повертається до глядача, вибрана — ще й
+// наближається. Для тих, хто вимкнув анімації, нічого само не рухається (NFR-24); текстова альтернатива — список країн.
+// decorative — фон на екрані гостя: уся куля, без даних.
+import { geoBounds, geoCentroid, geoContains, geoDistance, geoGraticule10, geoOrthographic, geoPath } from 'd3-geo';
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
-import { t } from '../i18n';
+import { t, useLang } from '../i18n';
+import { countryName } from '../lib/countryNames';
 import { useTheme } from '../lib/theme';
-import { loadWorld, numericIndex, shortestTurn, type MapCountry, type Shape } from '../lib/world';
+import { globeBox, loadWorld, numericIndex, shortestTurn, zoomFor, type MapCountry, type Shape } from '../lib/world';
 
 const SPEED = 0.006; // градусів за мілісекунду
+const HOME_LAT = 24; // широта, яку видно посередині, коли нічого не вибрано
 const NONE: Record<string, MapCountry> = {};
-type Tip = { name: string; count: number; x: number; y: number };
+type Tip = { name: string; count: number; x: number; y: number; left: boolean };
 
 export default function Globe({
   countries = NONE,
   onSelect,
+  onClear,
   focus = null,
-  paused = false,
+  selected = null,
   decorative = false,
 }: {
   countries?: Record<string, MapCountry>;
   onSelect?: (iso3: string | null, name: string) => void;
+  /** Натиснули на море, повз кулю або вдруге на ту саму країну. */
+  onClear?: () => void;
+  /** Країна, на яку навели у списку. */
   focus?: string | null;
-  paused?: boolean;
+  /** Вибрана країна: глобус наближено до неї. */
+  selected?: string | null;
   decorative?: boolean;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const theme = useTheme();
+  useLang(); // назва в підказці — обраною мовою
   const [shapes, setShapes] = useState<Shape[] | null>(null);
   const [tip, setTip] = useState<Tip | null>(null);
-  const rot = useRef<[number, number]>([-24, -22]);
-  const target = useRef<[number, number] | null>(null);
+  const detail = useRef<Shape[] | null>(null); // докладні контури: лише для нерухомого наближення
+  const rot = useRef<[number, number]>([-24, 0]);
+  const zoom = useRef(1);
+  const target = useRef<{ center: [number, number] | null; zoom: number }>({ center: null, zoom: 1 });
+  const home = useRef(true); // повертати нахил до звичайного
   const hover = useRef<string | null>(null);
+  const lit = useRef<string | null>(null); // підсвічена зі списку або вибрана
   const inside = useRef(false);
   const dirty = useRef(true);
   const drag = useRef<{ x: number; y: number; rot: [number, number]; moved: boolean } | null>(null);
@@ -45,21 +58,29 @@ export default function Globe({
 
   const byNum = useMemo(() => numericIndex(countries), [countries]);
 
-  // наведення чи фокус на назві у списку — глобус плавно повертається до країни
   useEffect(() => {
-    if (!focus || !shapes) {
-      target.current = null;
-      hover.current = null;
-      dirty.current = true;
+    const find = (code: string | null) => (code ? shapes?.find((x) => byNum[x.id] === code) : undefined);
+    const near = find(selected);
+    const to = find(focus) ?? near;
+    lit.current = to?.id ?? null;
+    dirty.current = true;
+    if (!to) {
+      target.current = { center: null, zoom: 1 };
+      home.current = true;
       return;
     }
-    const s = shapes.find((x) => byNum[x.id] === focus);
-    if (!s) return;
-    const [lon, lat] = geoCentroid(s.geo as never);
-    target.current = [-lon, -lat * 0.8];
-    hover.current = s.id;
-    dirty.current = true;
-  }, [focus, shapes, byNum]);
+    home.current = false;
+    const center = geoCentroid(to.geo as never);
+    const [[w, s], [e, n]] = geoBounds(to.geo as never);
+    const radius = Math.max(geoDistance(center, [w, s]), geoDistance(center, [e, n]));
+    // вибрано — ближче; лише навели у списку — глобус повертається, наближення не змінюється
+    target.current = { center, zoom: to === near ? zoomFor(radius) : near ? target.current.zoom : 1 };
+    if (near && !detail.current)
+      void loadWorld('50m').then((x) => {
+        detail.current = x;
+        dirty.current = true;
+      });
+  }, [focus, selected, shapes, byNum]);
 
   useEffect(() => {
     const canvas = ref.current;
@@ -67,7 +88,7 @@ export default function Globe({
     if (!canvas || !ctx || !shapes) return;
     const css = getComputedStyle(document.documentElement);
     const color = (n: string) => css.getPropertyValue(n).trim();
-    const c = { sea: color('--sea'), grid: color('--grid'), land: color('--land'), data: color('--data'), over: color('--data-2'), bg: color('--bg'), line: color('--line-2') };
+    const c = { sea: color('--sea'), grid: color('--grid'), land: color('--land'), data: color('--data'), over: color('--data-2'), bg: color('--bg'), line: color('--line-2'), halo: color('--halo') };
     const graticule = geoGraticule10();
     const still = window.matchMedia('(prefers-reduced-motion: reduce)');
     const projection = geoOrthographic().clipAngle(90).precision(0.4);
@@ -75,22 +96,28 @@ export default function Globe({
     let frame = 0;
     let last = performance.now();
     let visible = true;
+    let moving = false;
 
     function draw() {
-      const px = Math.min(window.devicePixelRatio || 1, 2);
-      const size = Math.round(canvas!.clientWidth * px);
-      if (!size) return;
-      if (canvas!.width !== size) {
-        canvas!.width = size;
-        canvas!.height = size;
+      const px = Math.min(window.devicePixelRatio || 1, canvas!.clientWidth > 900 ? 1.5 : 2);
+      const w = Math.round(canvas!.clientWidth * px);
+      const h = Math.round(canvas!.clientHeight * px);
+      if (!w || !h) return;
+      if (canvas!.width !== w || canvas!.height !== h) {
+        canvas!.width = w;
+        canvas!.height = h;
       }
-      projection
-        .translate([size / 2, size / 2])
-        .scale(size / 2 - px)
-        .rotate([rot.current[0], rot.current[1]]);
-      ctx!.clearRect(0, 0, size, size);
+      const { x, y, r } = globeBox(w, h, zoom.current, decorative);
+      projection.translate([x, y]).scale(r).rotate([rot.current[0], rot.current[1]]).clipExtent([[-2, -2], [w + 2, h + 2]]);
+      ctx!.clearRect(0, 0, w, h);
+      // тонке сяйво навколо кулі — замість різкого краю
+      const halo = ctx!.createRadialGradient(x, y, r * 0.98, x, y, r * 1.07);
+      halo.addColorStop(0, `rgba(${c.halo}, 0.15)`);
+      halo.addColorStop(1, `rgba(${c.halo}, 0)`);
+      ctx!.fillStyle = halo;
+      ctx!.fillRect(0, 0, w, h);
       ctx!.beginPath();
-      path({ type: 'Sphere' });
+      ctx!.arc(x, y, r, 0, Math.PI * 2);
       ctx!.fillStyle = c.sea;
       ctx!.fill();
       ctx!.beginPath();
@@ -98,22 +125,24 @@ export default function Globe({
       ctx!.strokeStyle = c.grid;
       ctx!.lineWidth = px;
       ctx!.stroke();
+      const list = !moving && zoom.current > 1.15 && detail.current ? detail.current : shapes!;
+      const over = (s: Shape) => hover.current === s.id || lit.current === s.id;
       const groups: [string, (s: Shape) => boolean][] = [
         [c.land, (s) => !countries[byNum[s.id] ?? '']],
-        [c.data, (s) => !!countries[byNum[s.id] ?? ''] && hover.current !== s.id],
-        [c.over, (s) => !!countries[byNum[s.id] ?? ''] && hover.current === s.id],
+        [c.data, (s) => !!countries[byNum[s.id] ?? ''] && !over(s)],
+        [c.over, (s) => !!countries[byNum[s.id] ?? ''] && over(s)],
       ];
       ctx!.strokeStyle = c.bg;
-      ctx!.lineWidth = px * 0.6;
+      ctx!.lineWidth = px * 0.7;
       for (const [fill, test] of groups) {
         ctx!.beginPath();
-        for (const s of shapes!) if (test(s)) path(s.geo);
+        for (const s of list) if (test(s)) path(s.geo);
         ctx!.fillStyle = fill;
         ctx!.fill();
         ctx!.stroke();
       }
       ctx!.beginPath();
-      path({ type: 'Sphere' });
+      ctx!.arc(x, y, r, 0, Math.PI * 2);
       ctx!.strokeStyle = c.line;
       ctx!.lineWidth = px;
       ctx!.stroke();
@@ -124,17 +153,36 @@ export default function Globe({
       const dt = Math.min(now - last, 100);
       last = now;
       if (!visible) return;
-      if (target.current) {
-        const dx = shortestTurn(rot.current[0], target.current[0]);
-        const dy = target.current[1] - rot.current[1];
-        const k = still.matches ? 1 : 1 - Math.exp(-dt / 220);
-        rot.current = [rot.current[0] + dx * k, rot.current[1] + dy * k];
-        if (Math.abs(dx) + Math.abs(dy) > 0.02) dirty.current = true;
-      } else if (!paused && !still.matches && !drag.current && (decorative || !inside.current)) {
-        rot.current = [rot.current[0] + dt * SPEED * (decorative ? 0.6 : 1), rot.current[1]];
-        dirty.current = true;
+      const ease = still.matches ? 1 : 1 - Math.exp(-dt / 280);
+      const { tilt } = globeBox(canvas!.clientWidth, canvas!.clientHeight, 1, decorative);
+      const to = target.current;
+      const was = moving;
+      moving = Boolean(drag.current?.moved);
+      const dz = to.zoom - zoom.current;
+      if (Math.abs(dz) > 0.002) {
+        zoom.current += dz * ease;
+        moving = true;
+      } else zoom.current = to.zoom;
+      if (to.center && !drag.current) {
+        const dx = shortestTurn(rot.current[0], -to.center[0]);
+        const dy = -(to.center[1] - tilt) - rot.current[1];
+        if (Math.abs(dx) + Math.abs(dy) > 0.03) {
+          rot.current = [rot.current[0] + dx * ease, rot.current[1] + dy * ease];
+          moving = true;
+        }
+      } else if (!drag.current) {
+        const dy = -(HOME_LAT - tilt) - rot.current[1];
+        if (home.current && Math.abs(dy) > 0.03) {
+          rot.current = [rot.current[0], rot.current[1] + dy * ease];
+          moving = true;
+        }
+        if (!still.matches && (decorative || (!lit.current && !inside.current))) {
+          rot.current = [rot.current[0] + dt * SPEED * (decorative ? 0.6 : 1), rot.current[1]];
+          moving = true;
+        }
       }
-      if (dirty.current) {
+      // зупинились — ще один кадр, уже з докладними контурами
+      if (dirty.current || moving || was) {
         dirty.current = false;
         draw();
       }
@@ -155,39 +203,53 @@ export default function Globe({
       resize.disconnect();
       seen.disconnect();
     };
-  }, [shapes, countries, byNum, paused, decorative, theme]);
+  }, [shapes, countries, byNum, decorative, theme]);
 
   function hit(e: PointerEvent<HTMLCanvasElement>) {
     const box = e.currentTarget.getBoundingClientRect();
-    const r = box.width / 2;
+    const g = globeBox(box.width, box.height, zoom.current, decorative);
     const x = e.clientX - box.left;
     const y = e.clientY - box.top;
-    if (!shapes || Math.hypot(x - r, y - r) > r) return { x, y, shape: null };
-    const p = geoOrthographic().translate([r, r]).scale(r).rotate([rot.current[0], rot.current[1]]).invert?.([x, y]);
-    return { x, y, shape: p ? (shapes.find((s) => geoContains(s.geo as never, p)) ?? null) : null };
+    const on = Math.hypot(x - g.x, y - g.y) <= g.r;
+    const p = on
+      ? geoOrthographic().translate([g.x, g.y]).scale(g.r).rotate([rot.current[0], rot.current[1]]).invert?.([x, y])
+      : null;
+    return { x, y, on, g, left: x > box.width - 240, shape: p && shapes ? (shapes.find((s) => geoContains(s.geo as never, p)) ?? null) : null };
   }
   const known = (s: Shape | null) => (s ? countries[byNum[s.id] ?? ''] : undefined);
 
   function move(e: PointerEvent<HTMLCanvasElement>) {
     const d = drag.current;
+    const h = hit(e);
+    inside.current = h.on;
     if (d) {
       const dx = e.clientX - d.x;
       const dy = e.clientY - d.y;
       if (Math.hypot(dx, dy) > 4) d.moved = true;
-      const k = 180 / (e.currentTarget.clientWidth || 1);
-      rot.current = [d.rot[0] + dx * k, Math.max(-75, Math.min(75, d.rot[1] - dy * k))];
-      target.current = null;
+      if (!d.moved) return;
+      const k = 180 / (Math.PI * h.g.r); // точка лишається під курсором
+      rot.current = [d.rot[0] + dx * k, Math.max(-85, Math.min(100, d.rot[1] - dy * k))];
+      target.current = { ...target.current, center: null };
+      home.current = false;
       dirty.current = true;
       setTip(null);
       return;
     }
-    const h = hit(e);
     const c = known(h.shape);
     e.currentTarget.classList.toggle('over', !!c);
-    hover.current = h.shape?.id ?? null;
-    dirty.current = true;
-    setTip(h.shape ? { name: c?.name ?? h.shape.name, count: c?.indicators ?? 0, x: h.x, y: h.y } : null);
+    const id = h.shape?.id ?? null;
+    if (id !== hover.current) {
+      hover.current = id;
+      dirty.current = true;
+    }
+    setTip(h.shape ? { name: c?.name ?? countryName(h.shape.id, h.shape.name), count: c?.indicators ?? 0, x: h.x, y: h.y, left: h.left } : null);
   }
+  const leave = () => {
+    inside.current = false;
+    hover.current = null;
+    dirty.current = true;
+    setTip(null);
+  };
 
   if (decorative) return <canvas ref={ref} aria-hidden="true" />;
   return (
@@ -195,16 +257,8 @@ export default function Globe({
       <canvas
         ref={ref}
         role="img"
-        aria-label={t('Глобус покриття даними. Список країн — поруч.')}
-        onPointerEnter={() => {
-          inside.current = true;
-        }}
-        onPointerLeave={() => {
-          inside.current = false;
-          hover.current = null;
-          dirty.current = true;
-          setTip(null);
-        }}
+        aria-label={t('Глобус покриття даними. Список країн — у панелі «Країни».')}
+        onPointerLeave={leave}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
           e.currentTarget.classList.add('dragging');
@@ -214,19 +268,22 @@ export default function Globe({
         onPointerCancel={(e) => {
           e.currentTarget.classList.remove('dragging');
           drag.current = null;
+          leave();
         }}
         onPointerUp={(e) => {
           e.currentTarget.classList.remove('dragging');
           const moved = drag.current?.moved;
           drag.current = null;
+          if (e.pointerType !== 'mouse') leave(); // палець прибрали — курсора на кулі немає
           if (moved) return;
           const { shape } = hit(e);
           const c = known(shape);
-          if (shape) onSelect?.(c?.code ?? null, c?.name ?? shape.name);
+          if (!shape || (c && c.code === selected)) onClear?.();
+          else onSelect?.(c?.code ?? null, c?.name ?? countryName(shape.id, shape.name));
         }}
       />
       {tip && (
-        <div className="map-tip" style={{ left: tip.x + 14, top: tip.y + 14 }}>
+        <div className={tip.left ? 'map-tip left' : 'map-tip'} style={{ left: tip.x + (tip.left ? -14 : 14), top: tip.y + 14 }}>
           <strong>{tip.name}</strong>
           <div>{tip.count ? t('показників: {n}', { n: tip.count }) : t('даних немає')}</div>
         </div>

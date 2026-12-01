@@ -1,22 +1,29 @@
 // Сторінки за одноразовими посиланнями з листів: підтвердження e-mail (UC-01) і уточнення заявки (UC-02 AC1).
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { t } from '../i18n';
 import { errorText } from '../lib/messages';
-import { api, ApiError, post } from '../lib/session';
+import { api, ApiError, clearSession, getUser, post } from '../lib/session';
+import FileDrop from '../components/FileDrop';
+
+// Токен одноразовий, а сторінка може змонтуватися двічі (StrictMode, зміна каркаса після виходу чи входу),
+// тому запит — один на посилання, і обидва рази показуємо його відповідь.
+const confirmations = new Map<string, Promise<{ message: string }>>();
+function confirmOnce(path: string, token: string) {
+  const job = confirmations.get(token) ?? post<{ message: string }>(path, { token });
+  confirmations.set(token, job);
+  return job;
+}
 
 export function VerifyEmailPage() {
   const [params] = useSearchParams();
   const token = params.get('token') ?? '';
   const [state, setState] = useState<{ ok: boolean; text: string; expired?: boolean } | null>(null);
-  const started = useRef(false);
   const [email, setEmail] = useState('');
   const [resent, setResent] = useState(false);
 
   useEffect(() => {
-    if (started.current) return; // StrictMode викликає ефект двічі, а токен одноразовий
-    started.current = true;
-    post<{ message: string }>('/auth/verify-email', { token })
+    confirmOnce('/auth/verify-email', token)
       .then((r) => setState({ ok: true, text: t(r.message) }))
       .catch((err) =>
         setState({ ok: false, text: errorText(err), expired: err instanceof ApiError && err.code === 'TOKEN_EXPIRED' }),
@@ -87,10 +94,10 @@ export function RegistrationClarificationPage() {
           </p>
           <label>{t('Ваша відповідь')}<textarea name="answer" required maxLength={2000} rows={4} />
           </label>
-          <label>
-            {t('Документ (необов\'язково; PDF, PNG або JPEG до 2 МБ)')}
-            <input name="verification_document" type="file" accept=".pdf,.png,.jpg,.jpeg" />
-          </label>
+          <div>
+            <p className="hint">{t('Документ (необов’язково)')}</p>
+            <FileDrop small name="verification_document" accept=".pdf,.png,.jpg,.jpeg" hint={t('PDF, PNG або JPEG до 2 МБ')} />
+          </div>
           <button type="submit">{t('Надіслати')}</button>
         </form>
       )}
@@ -169,6 +176,32 @@ export function ResetPasswordPage() {
           <button type="submit">{t('Зберегти пароль')}</button>
           <p className="hint">{t('Після зміни пароля всі ваші сесії буде завершено — увійдіть знову.')}</p>
         </form>
+      )}
+    </section>
+  );
+}
+
+// UC-21: нова адреса діє лише після посилання, надісланого на неї (S-56).
+export function ConfirmEmailPage() {
+  const [params] = useSearchParams();
+  const token = params.get('token') ?? '';
+  const [state, setState] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    confirmOnce('/auth/confirm-email', token)
+      .then((r) => {
+        setState({ ok: true, text: t(r.message) });
+        if (getUser()) clearSession(); // усі входи завершено, зокрема цей
+      })
+      .catch((err) => setState({ ok: false, text: errorText(err) }));
+  }, [token]);
+  return (
+    <section className="narrow">
+      <h1>{t('Нова адреса')}</h1>
+      {!state && <p>{t('Перевірка посилання…')}</p>}
+      {state && (
+        <p className={state.ok ? 'ok' : 'error'}>
+          {state.text} {state.ok && <Link to="/login">{t('Увійти')}</Link>}
+        </p>
       )}
     </section>
   );

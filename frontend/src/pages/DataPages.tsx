@@ -1,7 +1,7 @@
 // Каталог відкритих показників із даними й перелік закритих наборів без значень.
 import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
-import { byName, fmtDay as fmtDate, locale, nm, t, ttl } from '../i18n';
+import { byName, fmtDay as fmtDate, locale, nm, serverText, t, ttl } from '../i18n';
 import { useAuth } from '../lib/authContext';
 import { errorText } from '../lib/messages';
 import { blobFetch } from '../lib/download';
@@ -148,7 +148,7 @@ function OpenIndicators({ items }: { items: Dataset[] }) {
         {obs.data && (
           <>
             <p className="hint">
-              {obs.data.source.document_title} · {obs.data.licence} · {t('версія {n} від', { n: obs.data.version_no })}{' '}
+              {obs.data.source.document_title} · {serverText(obs.data.licence)} · {t('версія {n} від', { n: obs.data.version_no })}{' '}
               {fmtDate(obs.data.published_at)}
               {obs.data.quality &&
                 ` · ${t('якість даних {score} (попереджень: {n})', { score: obs.data.quality.score, n: obs.data.quality.warnings })}`}

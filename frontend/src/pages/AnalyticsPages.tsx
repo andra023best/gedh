@@ -1,19 +1,16 @@
 // Аналітика відкритих даних (Е6б): карта покриття (UC-04), профіль країни (UC-05), порівняння й рейтинг (UC-06),
 // картка показника (FR-09). Закриті дані тут не показуються — лише перелік наборів «доступ за заявкою» (UC-05 AC2).
 import { useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import LineChart, { type Series } from '../components/LineChart';
-import Globe from '../components/Globe';
-import WorldMap from '../components/WorldMap';
-import { byName, fmtDay as d, getLang, localized, nm, t, ttl, useLang } from '../i18n';
+import { byName, fmtDay as d, getLang, localized, nm, serverText, t, ttl } from '../i18n';
 import { useAuth } from '../lib/authContext';
 import { fmtValue } from '../lib/geo';
 import { errorText } from '../lib/messages';
 import { api } from '../lib/session';
-import type { MapCountry } from '../lib/world';
+import Select from '../components/Select';
 
-type Coverage = { country: string; indicators: number; codes: string[] }[];
 type Named = { code: string; name_ua: string; name_en?: string; iso_numeric?: string | null };
 type IndicatorMeta = {
   code: string;
@@ -71,93 +68,6 @@ const MAX_COUNTRIES = 4; // UC-06 EX1, FR-10: дві–чотири країни
 const useCountries = () => useQuery({ queryKey: ['countries'], queryFn: () => api<Named[]>('/countries') });
 const useIndicators = () => useQuery({ queryKey: ['indicators'], queryFn: () => api<IndicatorMeta[]>('/indicators') });
 const useCatalog = () => useQuery({ queryKey: ['catalog'], queryFn: () => api<CatalogDs[]>('/catalog/datasets') });
-
-// ------------------------------------------------------------------------------------------------ карта (UC-04)
-export function CoverageMap() {
-  const navigate = useNavigate();
-  const lang = useLang();
-  const coverage = useQuery({ queryKey: ['coverage'], queryFn: () => api<Coverage>('/coverage') });
-  const countries = useCountries();
-  const [picked, setPicked] = useState<string | null>(null);
-  const [focus, setFocus] = useState<string | null>(null);
-  const [paused, setPaused] = useState(false);
-  const [flat, setFlat] = useState(false);
-
-  const { map, list } = useMemo(() => {
-    const byCode = Object.fromEntries((countries.data ?? []).map((c) => [c.code, c]));
-    const out: Record<string, MapCountry> = {};
-    for (const c of coverage.data ?? [])
-      out[c.country] = {
-        code: c.country,
-        name: byCode[c.country] ? nm(byCode[c.country]) : c.country,
-        indicators: c.indicators,
-        numeric: byCode[c.country]?.iso_numeric,
-      };
-    return { map: out, list: Object.values(out).sort((a, b) => a.name.localeCompare(b.name, lang)) };
-  }, [coverage.data, countries.data, lang]);
-
-  if (coverage.error) return <p className="error">{errorText(coverage.error)}</p>;
-  if (!coverage.data || !countries.data) return <p className="hint">{t('Завантаження карти…')}</p>;
-
-  function select(code: string | null, name: string) {
-    if (code) return navigate(`/countries/${code}`); // UC-04 крок 5: до профілю країни
-    setPicked(name); // сіра країна — повідомлення (EX1)
-  }
-
-  return (
-    <div className="atlas">
-      <div>
-        <div className="globe-tools">
-          <div className="seg" role="group" aria-label={t('Вигляд карти')}>
-            <button type="button" aria-pressed={!flat} onClick={() => setFlat(false)}>
-              {t('Глобус')}
-            </button>
-            <button type="button" aria-pressed={flat} onClick={() => setFlat(true)}>
-              {t('Пласка карта')}
-            </button>
-          </div>
-          {!flat && (
-            <button type="button" aria-pressed={paused} onClick={() => setPaused(!paused)}>
-              {paused ? t('Обертати') : t('Зупинити обертання')}
-            </button>
-          )}
-        </div>
-        {flat ? (
-          <WorldMap countries={map} onSelect={select} selected={focus} />
-        ) : (
-          <Globe countries={map} onSelect={select} focus={focus} paused={paused} />
-        )}
-        <p className="map-legend">
-          <span className="swatch has-data" /> {t('є дані')} <span className="swatch no-data" /> {t('немає даних')}
-        </p>
-        <p className="hint">
-          {t('Натисніть на зелену країну, щоб відкрити її профіль.')}
-        </p>
-        {picked && (
-          <p className="warn" role="status">
-            {t('Для країни «{name}» даних на платформі немає.', { name: picked })}
-          </p>
-        )}
-      </div>
-      <nav aria-label={t('Країни з даними')}>
-        <ul className="country-list" onMouseLeave={() => setFocus(null)}>
-          {list.map((c) => (
-            <li key={c.code}>
-              <Link
-                to={`/countries/${c.code}`}
-                onMouseEnter={() => setFocus(c.code)}
-                onFocus={() => setFocus(c.code)}
-                onBlur={() => setFocus(null)}
-              >
-                {c.name} <span>{c.indicators}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </nav>
-    </div>
-  );
-}
 
 // ------------------------------------------------------------------------------------------------ профіль (UC-05)
 export function CountryPage() {
@@ -219,19 +129,19 @@ export function CountryPage() {
           </h2>
           <p>
             {t('Період:')}{' '}
-            <select value={from} onChange={(e) => setFrom(e.target.value)}>
+            <Select value={from} onChange={(e) => setFrom(e.target.value)}>
               <option value="">{t('з початку')}</option>
               {periods.map((p) => (
                 <option key={p}>{p}</option>
               ))}
-            </select>{' '}
+            </Select>{' '}
             —{' '}
-            <select value={to} onChange={(e) => setTo(e.target.value)}>
+            <Select value={to} onChange={(e) => setTo(e.target.value)}>
               <option value="">{t('до кінця')}</option>
               {periods.map((p) => (
                 <option key={p}>{p}</option>
               ))}
-            </select>
+            </Select>
           </p>
           <LineChart
             series={[{ label: nm(country), points: shown.map((p) => ({ x: p.period, y: p.value })) }]}
@@ -239,7 +149,7 @@ export function CountryPage() {
           />
           <p className="hint">
             {t('Джерело:')}{' '}{current.source ?? '—'}{' '}{t('· оновлено')}{' '}{d(current.published_at)}{' '}{t('· версія')}{' '}{current.version_no}{' '}{t('· ліцензія')}{' '}
-            {current.licence} ·{' '}
+            {serverText(current.licence)} ·{' '}
             <Link to={`/indicators/${current.code}`}>{t('Про показник')}</Link> ·{' '}
             <Link to={`/datasets/${current.dataset_id}/lineage`}>{t('Походження')}</Link>
           </p>
@@ -363,17 +273,17 @@ export function ComparePage() {
       <div className="filters">
         <label>
           {t('Показник')}
-          <select value={indicator} onChange={(e) => set({ indicator: e.target.value, year: null })}>
+          <Select value={indicator} onChange={(e) => set({ indicator: e.target.value, year: null })}>
             {available.map((i) => (
               <option key={i.code} value={i.code}>
                 {nm(i)}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <label>
           {t('Режим')}
-          <select
+          <Select
             value={mode}
             onChange={(e) => {
               setLimitMsg(false);
@@ -382,13 +292,13 @@ export function ComparePage() {
           >
             <option value="chart">{t('графік для 2–4 країн')}</option>
             <option value="rank">{t('рейтинг усіх країн за рік')}</option>
-          </select>
+          </Select>
         </label>
         {mode === 'chart' && (
           <>
             <label>
               {t('Додати країну ({n} з {max})', { n: picked.length, max: MAX_COUNTRIES })}
-              <select value="" onChange={(e) => addCountry(e.target.value)}>
+              <Select value="" onChange={(e) => addCountry(e.target.value)}>
                 <option value="">{t('оберіть…')}</option>
                 {(countries.data ?? [])
                   .filter((c) => !picked.includes(c.code))
@@ -398,36 +308,36 @@ export function ComparePage() {
                       {nm(c)}
                     </option>
                   ))}
-              </select>
+              </Select>
             </label>
             <label>
               {t('Від')}
-              <select value={from} onChange={(e) => set({ from: e.target.value })}>
+              <Select value={from} onChange={(e) => set({ from: e.target.value })}>
                 <option value="">{t('з початку')}</option>
                 {years.map((y) => (
                   <option key={y}>{y}</option>
                 ))}
-              </select>
+              </Select>
             </label>
             <label>
               {t('До')}
-              <select value={to} onChange={(e) => set({ to: e.target.value })}>
+              <Select value={to} onChange={(e) => set({ to: e.target.value })}>
                 <option value="">{t('до кінця')}</option>
                 {years.map((y) => (
                   <option key={y}>{y}</option>
                 ))}
-              </select>
+              </Select>
             </label>
           </>
         )}
         {mode === 'rank' && (
           <label>
             {t('Рік')}
-            <select value={rankYear} onChange={(e) => set({ year: e.target.value })}>
+            <Select value={rankYear} onChange={(e) => set({ year: e.target.value })}>
               {years.map((y) => (
                 <option key={y}>{y}</option>
               ))}
-            </select>
+            </Select>
           </label>
         )}
       </div>
@@ -523,7 +433,7 @@ export function IndicatorPage() {
         <dt>{t('Класифікація')}</dt>
         <dd>{c.classification === 'OPEN' ? t('відкриті дані') : c.classification === 'RESTRICTED' ? t('закриті — доступ за заявкою') : '—'}</dd>
         <dt>{t('Ліцензія')}</dt>
-        <dd>{c.licence ?? '—'}</dd>
+        <dd>{c.licence ? serverText(c.licence) : '—'}</dd>
       </dl>
       <h2>{t('Набори')}</h2>
       <ul>

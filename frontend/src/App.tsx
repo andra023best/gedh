@@ -1,4 +1,5 @@
 // Маршрути, банер «сервер прокидається», вікно нової версії згоди. Меню й перемикачі — components/Shell.tsx.
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { fetchWithWake, type WakeProgress } from './api';
@@ -9,9 +10,11 @@ import { RequireAuth } from './lib/auth';
 import { useAuth } from './lib/authContext';
 import { api, markConsentAccepted, post } from './lib/session';
 import AboutPage, { Landing } from './pages/AboutPage';
-import { ConnectorsPage, ReferencePage } from './pages/AdminConfigPages';
+import ConnectorsPage from './pages/ConnectorsPage';
+import ReferencePage from './pages/ReferencePage';
 import AdminRegistrationsPage from './pages/AdminRegistrationsPage';
-import { ComparePage, CountryPage, CoverageMap, IndicatorPage } from './pages/AnalyticsPages';
+import CoverageMap from './components/CoverageMap';
+import { ComparePage, CountryPage, IndicatorPage } from './pages/AnalyticsPages';
 import AuditPage from './pages/AuditPage';
 import { CatalogPage } from './pages/DataPages';
 import { DgReviewPage, ProviderPage } from './pages/DatasetPages';
@@ -22,12 +25,8 @@ import NotificationsPage from './pages/NotificationsPage';
 import ProfilePage from './pages/ProfilePage';
 import RegisterPage from './pages/RegisterPage';
 import SystemPage from './pages/SystemPage';
-import {
-  ForgotPasswordPage,
-  RegistrationClarificationPage,
-  ResetPasswordPage,
-  VerifyEmailPage,
-} from './pages/TokenPages';
+import UsersPage from './pages/UsersPage';
+import { ConfirmEmailPage, ForgotPasswordPage, RegistrationClarificationPage, ResetPasswordPage, VerifyEmailPage } from './pages/TokenPages';
 
 function WakeBanner() {
   const [wake, setWake] = useState<WakeProgress | null>(null);
@@ -54,18 +53,25 @@ function WakeBanner() {
 
 function ConsentModal() {
   const { user, consentRequired } = useAuth();
+  const { pathname } = useLocation();
+  const qc = useQueryClient();
+  const accepted = () => {
+    markConsentAccepted();
+    void qc.invalidateQueries(); // запити, відхилені до згоди, повторюються
+  };
   const [consent, setConsent] = useState<Consent | null>(null);
   useEffect(() => {
     if (consentRequired) void api<Consent>('/auth/consent').then(setConsent);
   }, [consentRequired]);
-  if (!user || !consentRequired || !consent) return null;
+  // у профілі вікна немає: там можна відмовитись — завантажити копію даних і видалити обліковий запис
+  if (!user || !consentRequired || !consent || pathname === '/profile') return null;
   // UC-03 AC2: текст згоди змінено — показати нову версію (DG-10)
   return (
     <div className="modal" role="dialog" aria-modal="true">
       <div className="modal-body">
         <h2>{t('Оновлено текст згоди (версія {v})', { v: consent.text_version })}</h2>
         <ConsentText consent={consent} />
-        <button onClick={() => void post('/me/consent', { text_version: consent.text_version }).then(markConsentAccepted)}>
+        <button onClick={() => void post('/me/consent', { text_version: consent.text_version }).then(accepted)}>
           {t('Приймаю')}
         </button>{' '}
         <Link to="/profile">{t('Не приймаю — перейти до видалення облікового запису')}</Link>
@@ -83,7 +89,6 @@ function HomePage() {
   return (
     <section>
       {notice && <p className="ok">{notice}</p>}
-      <h1>{t('Карта покриття')}</h1>
       <CoverageMap />
     </section>
   );
@@ -106,6 +111,7 @@ export default function App() {
           <Route path="/registration-clarification" element={<RegistrationClarificationPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/confirm-email" element={<ConfirmEmailPage />} />
           <Route
             path="/notifications"
             element={
@@ -135,6 +141,14 @@ export default function App() {
             element={
               <RequireAuth roles={['ADMIN']}>
                 <AdminRegistrationsPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/admin/users"
+            element={
+              <RequireAuth roles={['ADMIN']}>
+                <UsersPage />
               </RequireAuth>
             }
           />

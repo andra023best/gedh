@@ -4,11 +4,15 @@
 //   значення якого береться з cookie gedh_csrf (подвійне подання).
 // - Кілька одночасних відповідей 401 запускають лише одне оновлення (спільний проміс).
 
+import { deviceName } from './device';
+
 export type Role = 'ANALYST' | 'ORG_REPRESENTATIVE' | 'DATA_PROVIDER' | 'ADMIN' | 'DG_OFFICER';
 
 export type UserBrief = {
   id: string;
-  full_name: string;
+  display_name: string;
+  nickname: string;
+  full_name: string | null;
   role: Role;
   status: string;
   organization: { id: string; name: string; type: string; country_code: string } | null;
@@ -142,7 +146,7 @@ export const post = <T = unknown>(path: string, data?: unknown) =>
   api<T>(path, { method: 'POST', body: data === undefined ? undefined : JSON.stringify(data) });
 
 export async function login(email: string, password: string): Promise<TokenResponse> {
-  const t = await post<TokenResponse>('/auth/login', { email, password });
+  const t = await post<TokenResponse>('/auth/login', { email, password, device: await deviceName() });
   applyTokens(t);
   return t;
 }
@@ -162,6 +166,12 @@ export async function logout(): Promise<void> {
 
 export function markConsentAccepted() {
   consentRequired = false;
+  emit();
+}
+
+/** Нове ім’я після зміни профілю — одразу й у меню. */
+export function renameUser(name: string) {
+  if (currentUser) currentUser = { ...currentUser, display_name: name };
   emit();
 }
 

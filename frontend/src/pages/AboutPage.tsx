@@ -1,8 +1,10 @@
 // Екран гостя й «Про платформу» — єдине, що бачить гість (S-36, S-44, S-46): що це, звідки дані, рівні доступу,
 // як отримати закриті дані. Карта з даними, каталог і картки показників — лише після входу.
-import { Link } from 'react-router-dom';
+import { useEffect } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { ChainDemo, PathDemo, RolesDemo } from '../components/AboutDemos';
 import Globe from '../components/Globe';
+import LifeDemo from '../components/LifeDemo';
 import { t } from '../i18n';
 import { useAuth } from '../lib/authContext';
 
@@ -15,7 +17,7 @@ const STEPS: [string, string][] = [
 ];
 const LEVELS: [string, string, string][] = [
   ['Гість', 'без входу', 'Ця сторінка й реєстрація.'],
-  ['Відкриті дані', 'після схвалення людиною', 'Карта, профілі країн, графіки, порівняння, вивантаження.'],
+  ['Відкриті дані', 'після підтвердження e-mail', 'Карта, профілі країн, графіки, порівняння, вивантаження.'],
   ['Закриті дані', 'за дозволом', 'Лише погоджені країна, категорія й період.'],
 ];
 const CONTROLS: [string, string][] = [
@@ -39,6 +41,10 @@ function Actions() {
 
 export default function AboutPage() {
   const { user } = useAuth();
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView(); // посилання з профілю
+  }, [hash]);
   return (
     <div className="about-page">
       <h1>{t('Про платформу')}</h1>
@@ -56,6 +62,10 @@ export default function AboutPage() {
         <h2 className="rise">{t('Спробуйте підробити журнал')}</h2>
         <p>{t('Кожен запис містить хеш попереднього. Змініть один — зламаються всі наступні.')}</p>
         <ChainDemo />
+      </section>
+      <section id="life">
+        <h2 className="rise">{t('Як живуть ваші дані')}</h2>
+        <LifeDemo />
       </section>
 
       <p className="hint">{t('Навчальний командний проєкт групи ОІ-34 з дисципліни «Проєктування інформаційних систем».')}</p>

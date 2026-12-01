@@ -2,6 +2,7 @@
 import { geoNaturalEarth1, geoPath } from 'd3-geo';
 import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { t } from '../i18n';
+import { countryName } from '../lib/countryNames';
 import { loadWorld, numericIndex, type MapCountry, type Shape } from '../lib/world';
 
 const W = 960;
@@ -39,7 +40,7 @@ export default function WorldMap({
   function info(s: Shape) {
     const iso3 = byNum[s.id] ?? null;
     const c = iso3 ? countries[iso3] : undefined;
-    return { iso3: c && c.indicators > 0 ? iso3 : null, name: c?.name ?? s.name };
+    return { iso3: c && c.indicators > 0 ? iso3 : null, name: c?.name ?? countryName(s.id, s.name) };
   }
 
   function move(e: MouseEvent<SVGPathElement>, s: Shape) {
